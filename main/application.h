@@ -12,6 +12,7 @@
 #include <memory>
 #include <functional>
 #include <cstdint>
+#include <atomic>
 #include <vector>
 
 #include "protocol.h"
@@ -158,6 +159,8 @@ private:
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
     int clock_ticks_ = 0;
+    std::atomic<int> followup_timeout_seconds_{0};
+    std::atomic<bool> vad_speaking_{false};
     TaskHandle_t activation_task_handle_ = nullptr;
 
 

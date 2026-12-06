@@ -88,6 +88,10 @@ void Application::Initialize() {
         xEventGroupSetBits(event_group_, MAIN_EVENT_WAKE_WORD_DETECTED);
     };
     callbacks.on_vad_change = [this](bool speaking) {
+        vad_speaking_.store(speaking, std::memory_order_relaxed);
+        if (speaking) {
+            followup_timeout_seconds_.store(0, std::memory_order_relaxed);
+        }
         xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
     };
     callbacks.on_playback_drained = [this]() {
@@ -297,6 +301,20 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_CLOCK_TICK) {
             clock_ticks_++;
+            if (GetDeviceState() == kDeviceStateListening &&
+                !vad_speaking_.load(std::memory_order_relaxed)) {
+                int remaining = followup_timeout_seconds_.load(std::memory_order_relaxed);
+                if (remaining > 0 &&
+                    followup_timeout_seconds_.compare_exchange_strong(remaining, remaining - 1)) {
+                    if (remaining == 1 &&
+                        !vad_speaking_.load(std::memory_order_relaxed)) {
+                        if (protocol_) {
+                            protocol_->CloseAudioChannel();
+                        }
+                        SetDeviceState(kDeviceStateIdle);
+                    }
+                }
+            }
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
 
@@ -671,6 +689,7 @@ void Application::InitializeProtocol() {
                         if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
                         } else {
+                            followup_timeout_seconds_.store(20, std::memory_order_relaxed);
                             SetDeviceState(kDeviceStateListening);
                         }
                     }
@@ -1033,6 +1052,9 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
 void Application::HandleStateChangedEvent() {
     DeviceState new_state = state_machine_.GetState();
     clock_ticks_ = 0;
+    if (new_state != kDeviceStateListening) {
+        followup_timeout_seconds_.store(0, std::memory_order_relaxed);
+    }
     // Any state change invalidates a pending deferred listening start;
     // the Listening case below re-arms it when needed.
     pending_listening_start_ = false;

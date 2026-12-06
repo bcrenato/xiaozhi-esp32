@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "status": "succeeded",
+  "job_id": null,
+  "board_dir": "bread-compact-wifi-lcd",
+  "board_type": "bread-compact-wifi-lcd",
+  "board_name": "bread-compact-wifi-lcd",
+  "language": "pt-BR",
+  "wake_word": "wn9_alexa",
+  "build_options": {},
+  "firmware_version": "2.6.0",
+  "firmware_source_revision": "67ca62d4bb7d91e514d7ccd5e6977745002f41f4",
+  "idf_version": "ESP-IDF v6.1.1-753-g1c8a2feb813",
+  "runtime_architecture": "x86_64",
+  "runtime_cpu_count": 2,
+  "started_at": "2026-12-06T15:46:07.754083+00:00",
+  "artifacts": [
+    {
+      "kind": "ota",
+      "file": "xiaozhi.bin",
+      "size": 2641568,
+      "sha256": "8359330c3606e5e23c47fd34d14c9f2cd717149d7ca16586fa96ef4b42e99050"
+    },
+    {
+      "kind": "full",
+      "file": "merged-binary.bin",
+      "size": 9603124,
+      "sha256": "782ff3e2757ad42ba1b7e12f855611d94d974a53e9a6b94dd0a51fd8829f8ba9"
+    }
+  ],
+  "finished_at": "2026-12-06T15:58:24.801743+00:00",
+  "exit_code": 0
+}
