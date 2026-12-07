@@ -12,8 +12,15 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Listar opcoes
+      - name: Compilar a board
         run: |
           . $IDF_PATH/export.sh
-          python scripts/build.py --list-languages
-          python scripts/build.py --list-wake-words
+          python scripts/build.py bread-compact-wifi-lcd --language pt-BR --wake-word wn9_alexa --zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-bread-compact-wifi-lcd
+          path: |
+            releases/*
+            build/merged-binary.bin
+          if-no-files-found: warn
