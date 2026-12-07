@@ -12,21 +12,8 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Compilar a board
+      - name: Listar opcoes
         run: |
           . $IDF_PATH/export.sh
-          python scripts/build.py --help || true
-          python scripts/build.py --board bread-compact-wifi-lcd
-
-      - name: Listar saídas
-        run: |
-          find . -maxdepth 3 \( -name "*.bin" -o -name "*.zip" \) -not -path "./build/*" -not -path "./managed_components/*" | head -50
-          ls -la releases 2>/dev/null || true
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: firmware-bread-compact-wifi-lcd
-          path: |
-            releases/*
-            build/merged-binary.bin
-          if-no-files-found: warn
+          python scripts/build.py --list-languages
+          python scripts/build.py --list-wake-words
