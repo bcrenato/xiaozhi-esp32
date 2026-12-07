@@ -1,0 +1,24 @@
+name: Build bread-compact-wifi-lcd
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.4   # use a versão que o README do firmware pedir
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Compilar a board
+        run: |
+          . $IDF_PATH/export.sh
+          pip install -r scripts/requirements.txt || true
+          python scripts/release.py bread-compact-wifi-lcd
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-bread-compact-wifi-lcd
+          path: releases/*.zip
