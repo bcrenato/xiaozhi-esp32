@@ -6,7 +6,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: espressif/idf:v5.4
+    container: espressif/idf:v6.0.1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -16,6 +16,11 @@ jobs:
         run: |
           . $IDF_PATH/export.sh
           python scripts/build.py bread-compact-wifi-lcd --language pt-BR --wake-word wn9_alexa --zip
+
+      - name: Mostrar erro detalhado
+        if: failure()
+        run: |
+          cat build/log/idf_py_stderr_output_* | tail -50
 
       - uses: actions/upload-artifact@v4
         with:
