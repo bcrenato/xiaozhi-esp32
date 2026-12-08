@@ -10,8 +10,6 @@
 #include <string>
 
 #include <cJSON.h>
-#include <esp_crt_bundle.h>
-#include <esp_http_client.h>
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
@@ -71,31 +69,24 @@ static const char* Condition(int code) {
 }
 
 static bool Download(std::string& body) {
-    esp_http_client_config_t cfg = {};
-    cfg.url = kUrl;
-    cfg.timeout_ms = 5000;
-    cfg.crt_bundle_attach = esp_crt_bundle_attach;
-    esp_http_client_handle_t client = esp_http_client_init(&cfg);
-    if (!client) return false;
+    // Usa o cliente HTTP do proprio projeto (o mesmo que o OTA usa).
+    auto network = Board::GetInstance().GetNetwork();
+    auto http = network->CreateHttp(0);
+    if (!http) return false;
 
-    bool ok = false;
-    if (esp_http_client_open(client, 0) == ESP_OK) {
-        esp_http_client_fetch_headers(client);
-        if (esp_http_client_get_status_code(client) == 200) {
-            char buf[512];
-            int n;
-            while ((n = esp_http_client_read(client, buf, sizeof(buf))) > 0) {
-                body.append(buf, n);
-                if (body.size() > 6000) break;
-            }
-            ok = !body.empty();
-        } else {
-            ESP_LOGW(TAG, "HTTP status %d", esp_http_client_get_status_code(client));
-        }
+    if (!http->Open("GET", kUrl)) {
+        ESP_LOGW(TAG, "Falha ao abrir conexao");
+        return false;
     }
-    esp_http_client_close(client);
-    esp_http_client_cleanup(client);
-    return ok;
+    int status = http->GetStatusCode();
+    if (status != 200) {
+        ESP_LOGW(TAG, "HTTP status %d", status);
+        http->Close();
+        return false;
+    }
+    body = http->ReadAll();
+    http->Close();
+    return !body.empty();
 }
 
 static int NumAt(const cJSON* arr, int i) {
