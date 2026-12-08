@@ -12,6 +12,7 @@
 #include "text_glyph_payload.h"
 #include "websocket_protocol.h"
 #include "display/weather_screen.h"
+#include "display/radio_screen.h"
 
 #include <driver/gpio.h>
 #include <esp_log.h>
@@ -679,6 +680,11 @@ void Application::InitializeProtocol() {
             } else if (strcmp(state->valuestring, "sentence_start") == 0) {
                 auto text = cJSON_GetObjectItem(root, "text");
                 if (cJSON_IsString(text)) {
+                    // marca enviada pelo plugin de radio: abre a tela "Tocando agora"
+                    if (strncmp(text->valuestring, "RADIO|", 6) == 0) {
+                        RadioScreen_Show(text->valuestring + 6);
+                        return;
+                    }
                     std::vector<TextGlyph> glyphs;
                     uint8_t bpp = 0;
                     if (!TextGlyphPayload::Parse(root, glyphs, bpp)) {
