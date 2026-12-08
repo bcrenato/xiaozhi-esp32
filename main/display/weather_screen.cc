@@ -23,9 +23,12 @@
 #define TAG "Weather"
 
 // ---- Ajustes ---------------------------------------------------------------
-static constexpr int kShowMs = 15000;                 // tempo com a tela de clima
+static constexpr int kMaxShowMs = 60000;      // limite maximo com a tela aberta
+static constexpr int kMinShowMs = 3000;       // tempo minimo na tela
+static constexpr int kAfterSpeechMs = 2500;   // fica mais um pouco depois da fala
+static constexpr int kPollMs = 300;           // checagem do estado
 static constexpr int64_t kCacheUs = 30LL * 60 * 1000000;  // cache de 30 min
-static const char* kTitle = "Nilopolis";
+static const char* kTitle = "Nilopolis v2";
 static const char* kUrl =
     "https://api.open-meteo.com/v1/forecast?latitude=-22.8075&longitude=-43.4136"
     "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
@@ -228,11 +231,39 @@ static void MakeIcon(lv_obj_t* parent, int code) {
 }
 // ------------------------------------------------------------------------------
 
-static void CloseCb(lv_timer_t*) {
-    // Timer com repeat_count 1: o LVGL apaga o timer sozinho depois desta chamada.
+static lv_timer_t* poll_timer = nullptr;
+static uint32_t shown_at = 0;
+static bool heard_speaking = false;
+static uint32_t not_speaking_since = 0;
+
+static void CloseOverlay() {
     if (overlay) {
         lv_obj_delete(overlay);
         overlay = nullptr;
+    }
+    if (poll_timer) {
+        lv_timer_t* t = poll_timer;
+        poll_timer = nullptr;
+        lv_timer_delete(t);
+    }
+}
+
+// Fecha quando a placa terminou de falar (ou no limite maximo).
+static void PollCb(lv_timer_t*) {
+    uint32_t elapsed = lv_tick_elaps(shown_at);
+    bool speaking = Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking;
+
+    if (speaking) {
+        heard_speaking = true;
+        not_speaking_since = 0;
+    } else if (heard_speaking && not_speaking_since == 0) {
+        not_speaking_since = lv_tick_get();
+    }
+
+    bool speech_done = heard_speaking && not_speaking_since != 0 &&
+                       lv_tick_elaps(not_speaking_since) > kAfterSpeechMs;
+    if ((speech_done && elapsed > kMinShowMs) || elapsed > kMaxShowMs) {
+        CloseOverlay();
     }
 }
 
@@ -240,10 +271,7 @@ static void ShowOverlay(const Days& days) {
     auto display = Board::GetInstance().GetDisplay();
     DisplayLockGuard lock(display);
 
-    if (overlay) {
-        lv_obj_delete(overlay);
-        overlay = nullptr;
-    }
+    CloseOverlay();
     overlay = lv_obj_create(lv_layer_top());
     lv_obj_set_size(overlay, LV_PCT(100), LV_PCT(100));
     lv_obj_set_pos(overlay, 0, 0);
@@ -274,6 +302,7 @@ static void ShowOverlay(const Days& days) {
         lv_obj_set_style_text_color(nome, lv_color_white(), 0);
         lv_obj_align(nome, LV_ALIGN_TOP_MID, 0, 2);
 
+        ESP_LOGI(TAG, "Dia %d codigo=%d", i, days[i].code);
         MakeIcon(col, days[i].code);
 
         lv_obj_t* info = lv_label_create(col);
@@ -285,8 +314,10 @@ static void ShowOverlay(const Days& days) {
         lv_obj_align(info, LV_ALIGN_BOTTOM_MID, 0, -2);
     }
 
-    lv_timer_t* t = lv_timer_create(CloseCb, kShowMs, nullptr);
-    lv_timer_set_repeat_count(t, 1);
+    shown_at = lv_tick_get();
+    heard_speaking = false;
+    not_speaking_since = 0;
+    poll_timer = lv_timer_create(PollCb, kPollMs, nullptr);
 }
 
 static void WeatherTask(void*) {
