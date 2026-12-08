@@ -20,8 +20,8 @@ jobs:
       - name: Mostrar erro detalhado
         if: failure()
         run: |
-          cat build/log/idf_py_stderr_output_* | tail -50
-
+          grep -h -B2 -A8 "FAILED:\|error:" build/log/idf_py_stdout_output_* | head -80
+          
       - uses: actions/upload-artifact@v4
         with:
           name: firmware-bread-compact-wifi-lcd
