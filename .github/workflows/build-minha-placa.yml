@@ -20,7 +20,7 @@ jobs:
       - name: Mostrar erro detalhado
         if: failure()
         run: |
-          grep -h -B2 -A8 "FAILED:\|error:" build/log/idf_py_stdout_output_* | head -80
+          grep -h "error:\|undefined reference\|fatal error" build/log/idf_py_stdout_output_* | cut -c1-300 | head -40
           
       - uses: actions/upload-artifact@v4
         with:
