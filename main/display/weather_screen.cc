@@ -78,9 +78,9 @@ static bool Download(std::string& body) {
         ESP_LOGW(TAG, "Falha ao abrir conexao");
         return false;
     }
-    int status = http->GetStatusCode();
-    if (status != 200) {
-        ESP_LOGW(TAG, "HTTP status %d", status);
+    auto status = http->GetStatusCode();  // std::expected<int, NetworkError>
+    if (!status || *status != 200) {
+        ESP_LOGW(TAG, "HTTP status %d", status ? *status : -1);
         http->Close();
         return false;
     }
