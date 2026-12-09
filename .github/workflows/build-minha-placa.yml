@@ -17,15 +17,21 @@ jobs:
           . $IDF_PATH/export.sh
           python scripts/build.py bread-compact-wifi-lcd --language pt-BR --wake-word wn9_alexa --zip
 
+      - name: Juntar firmware e assets
+        run: |
+          test -f meus_assets/assets.bin || { echo "ERRO: falta meus_assets/assets.bin no repositorio"; exit 1; }
+          python3 meus_assets/juntar.py build/merged-binary.bin meus_assets/assets.bin build/completo.bin 0x800000
+
       - name: Mostrar erro detalhado
         if: failure()
         run: |
           grep -h "error:\|undefined reference\|fatal error" build/log/idf_py_stdout_output_* | cut -c1-300 | head -40
-          
+
       - uses: actions/upload-artifact@v4
         with:
           name: firmware-bread-compact-wifi-lcd
           path: |
-            releases/*
+            build/completo.bin
             build/merged-binary.bin
+            releases/*
           if-no-files-found: warn
