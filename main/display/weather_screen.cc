@@ -1,19 +1,12 @@
 #include "weather_screen.h"
 
 #include <array>
-#include <atomic>
-#include <cctype>
-#include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 #include <string>
+#include <vector>
 
-#include <cJSON.h>
 #include <esp_log.h>
-#include <esp_timer.h>
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
 #include <lvgl.h>
 
 #include "application.h"
@@ -27,12 +20,7 @@ static constexpr int kMaxShowMs = 60000;      // limite maximo com a tela aberta
 static constexpr int kMinShowMs = 3000;       // tempo minimo na tela
 static constexpr int kAfterSpeechMs = 2500;   // fica mais um pouco depois da fala
 static constexpr int kPollMs = 300;           // checagem do estado
-static constexpr int64_t kCacheUs = 30LL * 60 * 1000000;  // cache de 30 min
-static const char* kTitle = "Nilopolis v2";
-static const char* kUrl =
-    "https://api.open-meteo.com/v1/forecast?latitude=-22.8075&longitude=-43.4136"
-    "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
-    "&timezone=America%2FSao_Paulo&forecast_days=3";
+static constexpr int kCityMaxChars = 22;
 // ----------------------------------------------------------------------------
 
 struct Day {
@@ -43,21 +31,7 @@ struct Day {
     int code;
 };
 using Days = std::array<Day, 3>;
-
-static std::atomic<bool> busy{false};
-static Days cache;
-static int64_t cache_time_us = 0;
 static lv_obj_t* overlay = nullptr;
-
-static bool Matches(const char* text) {
-    std::string t(text);
-    for (auto& c : t) c = (char)tolower((unsigned char)c);
-    static const char* keys[] = {"clima", "previs", "temperatura", "vai chover", "chuva"};
-    for (auto k : keys) {
-        if (t.find(k) != std::string::npos) return true;
-    }
-    return false;
-}
 
 static const char* Condition(int code) {
     if (code == 0) return "Sol";
@@ -71,70 +45,16 @@ static const char* Condition(int code) {
     return "Variavel";
 }
 
-static bool Download(std::string& body) {
-    // Usa o cliente HTTP do proprio projeto (o mesmo que o OTA usa).
-    auto network = Board::GetInstance().GetNetwork();
-    auto http = network->CreateHttp(0);
-    if (!http) return false;
 
-    if (!http->Open("GET", kUrl)) {
-        ESP_LOGW(TAG, "Falha ao abrir conexao");
-        return false;
-    }
-    auto status = http->GetStatusCode();  // std::expected<int, NetworkError>
-    if (!status || *status != 200) {
-        ESP_LOGW(TAG, "HTTP status %d", status ? *status : -1);
-        http->Close();
-        return false;
-    }
-    body = http->ReadAll();
-    http->Close();
-    return !body.empty();
-}
-
-static int NumAt(const cJSON* arr, int i) {
-    cJSON* it = cJSON_GetArrayItem(arr, i);
-    return cJSON_IsNumber(it) ? (int)lround(it->valuedouble) : 0;
-}
-
-static bool Fetch(Days& out) {
-    std::string body;
-    if (!Download(body)) return false;
-
-    cJSON* root = cJSON_Parse(body.c_str());
-    if (!root) return false;
-    bool ok = false;
-    cJSON* daily = cJSON_GetObjectItem(root, "daily");
-    cJSON* time_a = cJSON_GetObjectItem(daily, "time");
-    cJSON* code_a = cJSON_GetObjectItem(daily, "weather_code");
-    cJSON* max_a = cJSON_GetObjectItem(daily, "temperature_2m_max");
-    cJSON* min_a = cJSON_GetObjectItem(daily, "temperature_2m_min");
-    cJSON* rain_a = cJSON_GetObjectItem(daily, "precipitation_probability_max");
-    if (cJSON_GetArraySize(time_a) >= 3) {
-        static const char* wd[] = {"Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sab"};
-        for (int i = 0; i < 3; i++) {
-            Day& d = out[i];
-            d.tmin = NumAt(min_a, i);
-            d.tmax = NumAt(max_a, i);
-            d.rain = NumAt(rain_a, i);
-            d.code = NumAt(code_a, i);
-            snprintf(d.name, sizeof(d.name), "%s", i == 0 ? "Hoje" : "---");
-            cJSON* ts = cJSON_GetArrayItem(time_a, i);
-            int y, m, dd;
-            if (i > 0 && cJSON_IsString(ts) && sscanf(ts->valuestring, "%d-%d-%d", &y, &m, &dd) == 3) {
-                struct tm tmv = {};
-                tmv.tm_year = y - 1900;
-                tmv.tm_mon = m - 1;
-                tmv.tm_mday = dd;
-                tmv.tm_hour = 12;
-                mktime(&tmv);  // preenche tm_wday
-                snprintf(d.name, sizeof(d.name), "%s", wd[tmv.tm_wday]);
-            }
+static std::string TruncateUtf8(const std::string& s, int max_chars) {
+    int chars = 0;
+    for (size_t i = 0; i < s.size(); i++) {
+        if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) {  // inicio de caractere
+            if (chars == max_chars) return s.substr(0, i);
+            chars++;
         }
-        ok = true;
     }
-    cJSON_Delete(root);
-    return ok;
+    return s;
 }
 
 // ---- Icones desenhados com formas do LVGL (sem imagens) -----------------------
@@ -267,7 +187,8 @@ static void PollCb(lv_timer_t*) {
     }
 }
 
-static void ShowOverlay(const Days& days) {
+
+static void ShowOverlay(const Days& days, const std::string& city) {
     auto display = Board::GetInstance().GetDisplay();
     DisplayLockGuard lock(display);
 
@@ -282,8 +203,11 @@ static void ShowOverlay(const Days& days) {
     lv_obj_set_style_pad_all(overlay, 0, 0);
     lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
 
+    // fonte do projeto (a da conversa), para aceitar acentos no nome da cidade
+    const lv_font_t* font = lv_obj_get_style_text_font(lv_screen_active(), LV_PART_MAIN);
     lv_obj_t* title = lv_label_create(overlay);
-    lv_label_set_text(title, kTitle);
+    lv_label_set_text(title, TruncateUtf8(city, kCityMaxChars).c_str());
+    lv_obj_set_style_text_font(title, font, 0);
     lv_obj_set_style_text_color(title, lv_color_white(), 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 10);
 
@@ -320,33 +244,51 @@ static void ShowOverlay(const Days& days) {
     poll_timer = lv_timer_create(PollCb, kPollMs, nullptr);
 }
 
-static void WeatherTask(void*) {
-    Days d;
-    bool ok = false;
-    int64_t now = esp_timer_get_time();
-    if (cache_time_us != 0 && now - cache_time_us < kCacheUs) {
-        d = cache;
-        ok = true;
-    } else if (Fetch(d)) {
-        cache = d;
-        cache_time_us = now;
-        ok = true;
-    } else {
-        ESP_LOGW(TAG, "Falha ao buscar clima");
+// Formato enviado pelo servidor:
+//   Cidade|Hoje,22,31,20,63|Sex,23,33,10,53|Sab,21,28,60,81
+//   (nome do dia, minima, maxima, % de chuva, codigo de clima da Open-Meteo)
+static bool Parse(const std::string& payload, std::string& city, Days& days) {
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (true) {
+        size_t pos = payload.find('|', start);
+        if (pos == std::string::npos) {
+            parts.push_back(payload.substr(start));
+            break;
+        }
+        parts.push_back(payload.substr(start, pos - start));
+        start = pos + 1;
     }
-
-    if (ok) {
-        Application::GetInstance().Schedule([d]() { ShowOverlay(d); });
+    if (parts.size() < 4) return false;
+    city = parts[0];
+    for (int i = 0; i < 3; i++) {
+        char name[8] = {0};
+        int tmin = 0, tmax = 0, rain = 0, code = 0;
+        if (sscanf(parts[i + 1].c_str(), "%7[^,],%d,%d,%d,%d", name, &tmin, &tmax, &rain, &code) != 5) {
+            return false;
+        }
+        snprintf(days[i].name, sizeof(days[i].name), "%s", name);
+        days[i].tmin = tmin;
+        days[i].tmax = tmax;
+        days[i].rain = rain;
+        days[i].code = code;
     }
-    busy = false;
-    vTaskDelete(nullptr);
+    return true;
 }
 
-void WeatherScreen_MaybeShow(const char* spoken_text) {
-    if (!spoken_text || !Matches(spoken_text)) return;
-    if (busy.exchange(true)) return;  // ja tem uma busca em andamento
-    if (xTaskCreate(WeatherTask, "weather", 10240, nullptr, 3, nullptr) != pdPASS) {
-        busy = false;
-        ESP_LOGW(TAG, "Sem memoria para a tarefa");
-    }
+void WeatherScreen_ShowFromServer(const char* payload) {
+    std::string p = payload ? payload : "";
+    Application::GetInstance().Schedule([p]() {
+        std::string city;
+        Days days;
+        if (!Parse(p, city, days)) {
+            ESP_LOGW(TAG, "Dados de clima invalidos: %s", p.c_str());
+            return;
+        }
+        ESP_LOGI(TAG, "Clima de %s", city.c_str());
+        ShowOverlay(days, city);
+    });
 }
+
+// Antigo gatilho por palavra-chave: desativado (agora o servidor decide e manda os dados).
+void WeatherScreen_MaybeShow(const char*) {}
