@@ -685,6 +685,11 @@ void Application::InitializeProtocol() {
                         RadioScreen_Show(text->valuestring + 6);
                         return;
                     }
+                    // dados de clima enviados pelo plugin: abre a tela de 3 dias
+                    if (strncmp(text->valuestring, "CLIMA|", 6) == 0) {
+                        WeatherScreen_ShowFromServer(text->valuestring + 6);
+                        return;
+                    }
                     std::vector<TextGlyph> glyphs;
                     uint8_t bpp = 0;
                     if (!TextGlyphPayload::Parse(root, glyphs, bpp)) {
