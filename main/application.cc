@@ -1060,7 +1060,7 @@ void Application::HandleStateChangedEvent() {
                 display->SetStatus(Lang::Strings::STANDBY);
                 display->ClearChatMessages();  // Clear messages first
                 display->SetEmotion(
-                    "neutral");  // Then set emotion (wechat mode checks child count)
+                    "sleepy");  // Rosto dormindo enquanto aguarda a palavra de ativação
             }
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(true);
