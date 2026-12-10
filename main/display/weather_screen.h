@@ -6,3 +6,6 @@ void WeatherScreen_ShowFromServer(const char* payload);
 
 // Antigo gatilho por palavra-chave (nao faz mais nada; mantido para compilar sem mexer no application.cc).
 void WeatherScreen_MaybeShow(const char* spoken_text);
+
+void WeatherScreen_ShowIdleSaver();
+void WeatherScreen_Close();
