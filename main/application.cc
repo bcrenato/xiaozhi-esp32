@@ -298,9 +298,20 @@ void Application::Run() {
         }
 
         if (bits & MAIN_EVENT_CLOCK_TICK) {
+            static int idle_seconds = 0;
             clock_ticks_++;
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
+
+            if (GetDeviceState() == kDeviceStateIdle && last_error_message_.empty()) {
+                idle_seconds++;
+                if (idle_seconds == 20) {
+                    ESP_LOGI(TAG, "20s em repouso: ativando protecao de tela");
+                    WeatherScreen_ShowIdleSaver();
+                }
+            } else {
+                idle_seconds = 0;
+            }
 
             // Print debug info every 10 seconds
             if (clock_ticks_ % 10 == 0) {
@@ -1049,6 +1060,10 @@ void Application::HandleStateChangedEvent() {
     // Any state change invalidates a pending deferred listening start;
     // the Listening case below re-arms it when needed.
     pending_listening_start_ = false;
+
+    if (new_state != kDeviceStateIdle) {
+        WeatherScreen_Close();
+    }
 
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
