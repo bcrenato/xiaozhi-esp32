@@ -186,7 +186,8 @@ static void PollCb(lv_timer_t*) {
 
     bool speech_done = heard_speaking && not_speaking_since != 0 &&
                        lv_tick_elaps(not_speaking_since) > kAfterSpeechMs;
-    if ((speech_done && elapsed > kMinShowMs) || elapsed > kMaxShowMs) {
+    if ((!s_idle_saver_mode && speech_done && elapsed > kMinShowMs) ||
+        (!s_idle_saver_mode && elapsed > kMaxShowMs)) {
         CloseOverlay();
     }
 }
@@ -288,11 +289,10 @@ void WeatherScreen_ShowFromServer(const char* payload) {
         if (!Parse(p, city, days)) {
             ESP_LOGW(TAG, "Dados de clima invalidos: %s", p.c_str());
             return;
+        }
         s_last_days = days;
         s_last_city = city;
         s_has_last_weather = true;
-            
-        }
         ESP_LOGI(TAG, "Clima de %s", city.c_str());
         ShowOverlay(days, city);
     });
