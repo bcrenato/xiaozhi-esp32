@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -12,6 +13,7 @@
 #include "application.h"
 #include "board.h"
 #include "display.h"
+#include "settings.h"
 
 #define TAG "Weather"
 
@@ -24,18 +26,47 @@ static constexpr int kCityMaxChars = 22;
 // ----------------------------------------------------------------------------
 
 struct Day {
-    char name[8];
+    char name[12];
     int tmin;
     int tmax;
     int rain;
     int code;
 };
 using Days = std::array<Day, 3>;
+
 static lv_obj_t* overlay = nullptr;
-static Days s_last_days{};
-static std::string s_last_city;
-static bool s_has_last_weather = false;
+static lv_obj_t* clock_label = nullptr;
+static lv_timer_t* poll_timer = nullptr;
+static uint32_t shown_at = 0;
+static bool heard_speaking = false;
+static uint32_t not_speaking_since = 0;
 static bool s_idle_saver_mode = false;
+
+static Days s_last_days{{
+    Day{"HOJE", 20, 30, 20, 0},
+    Day{"AMANHÃ", 21, 28, 30, 2},
+    Day{"DEPOIS", 19, 25, 70, 61},
+}};
+static std::string s_last_city = "NILÓPOLIS";
+static bool s_has_last_weather = true;
+static bool s_city_loaded = false;
+
+static void EnsureCityLoaded() {
+    if (s_city_loaded) return;
+    s_city_loaded = true;
+    Settings settings("weather", false);
+    std::string saved = settings.GetString("city", "");
+    if (!saved.empty()) {
+        s_last_city = saved;
+    }
+}
+
+static void SaveCityToNvs(const std::string& city) {
+    if (city.empty()) return;
+    Settings settings("weather", true);
+    settings.SetString("city", city);
+    s_city_loaded = true;
+}
 
 static const char* Condition(int code) {
     if (code == 0) return "Sol";
@@ -48,7 +79,6 @@ static const char* Condition(int code) {
     if (code >= 95) return "Trovoada";
     return "Variavel";
 }
-
 
 static std::string TruncateUtf8(const std::string& s, int max_chars) {
     int chars = 0;
@@ -120,7 +150,7 @@ static void MakeIcon(lv_obj_t* parent, int code) {
     lv_obj_set_style_border_width(box, 0, 0);
     lv_obj_set_style_pad_all(box, 0, 0);
     lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 24);
+    lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 20);
 
     if (code == 0) {
         Sun(box);                                         // ceu limpo
@@ -155,16 +185,12 @@ static void MakeIcon(lv_obj_t* parent, int code) {
 }
 // ------------------------------------------------------------------------------
 
-static lv_timer_t* poll_timer = nullptr;
-static uint32_t shown_at = 0;
-static bool heard_speaking = false;
-static uint32_t not_speaking_since = 0;
-
 static void CloseOverlay() {
     if (overlay) {
         lv_obj_delete(overlay);
         overlay = nullptr;
     }
+    clock_label = nullptr;
     if (poll_timer) {
         lv_timer_t* t = poll_timer;
         poll_timer = nullptr;
@@ -172,7 +198,18 @@ static void CloseOverlay() {
     }
 }
 
-// Fecha quando a placa terminou de falar (ou no limite maximo).
+static void UpdateClockLabel() {
+    if (!overlay || !clock_label) return;
+    time_t now = time(nullptr);
+    struct tm tm_info;
+    if (now > 1700000000 && localtime_r(&now, &tm_info)) {
+        char time_buf[16];
+        strftime(time_buf, sizeof(time_buf), "%H:%M", &tm_info);
+        lv_label_set_text(clock_label, time_buf);
+    }
+}
+
+// Fecha quando a placa terminou de falar (ou no limite maximo) quando nao estiver em repouso.
 static void PollCb(lv_timer_t*) {
     uint32_t elapsed = lv_tick_elaps(shown_at);
     bool speaking = Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking;
@@ -184,20 +221,22 @@ static void PollCb(lv_timer_t*) {
         not_speaking_since = lv_tick_get();
     }
 
+    UpdateClockLabel();
+
     bool speech_done = heard_speaking && not_speaking_since != 0 &&
                        lv_tick_elaps(not_speaking_since) > kAfterSpeechMs;
-    if ((!s_idle_saver_mode && speech_done && elapsed > kMinShowMs) ||
-        (!s_idle_saver_mode && elapsed > kMaxShowMs)) {
+    if (!s_idle_saver_mode && ((speech_done && elapsed > kMinShowMs) || elapsed > kMaxShowMs)) {
         CloseOverlay();
     }
 }
-
 
 static void ShowOverlay(const Days& days, const std::string& city) {
     auto display = Board::GetInstance().GetDisplay();
     DisplayLockGuard lock(display);
 
     CloseOverlay();
+    s_idle_saver_mode = false;
+
     overlay = lv_obj_create(lv_layer_top());
     lv_obj_set_size(overlay, LV_PCT(100), LV_PCT(100));
     lv_obj_set_pos(overlay, 0, 0);
@@ -208,18 +247,34 @@ static void ShowOverlay(const Days& days, const std::string& city) {
     lv_obj_set_style_pad_all(overlay, 0, 0);
     lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
 
-    // fonte do projeto (a da conversa), para aceitar acentos no nome da cidade
     const lv_font_t* font = lv_obj_get_style_text_font(lv_screen_active(), LV_PART_MAIN);
+
+    // Hora no topo
+    clock_label = lv_label_create(overlay);
+    lv_label_set_text(clock_label, "--:--");
+    lv_obj_set_style_text_font(clock_label, font, 0);
+    lv_obj_set_style_text_color(clock_label, lv_color_hex(0x64D8FF), 0);
+    lv_obj_align(clock_label, LV_ALIGN_TOP_MID, 0, 2);
+    UpdateClockLabel();
+
+    // Titulo e cidade
+    lv_obj_t* sub = lv_label_create(overlay);
+    lv_label_set_text(sub, "PREVISÃO - 3 DIAS");
+    lv_obj_set_style_text_font(sub, font, 0);
+    lv_obj_set_style_text_color(sub, lv_color_white(), 0);
+    lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, 18);
+
     lv_obj_t* title = lv_label_create(overlay);
     lv_label_set_text(title, TruncateUtf8(city, kCityMaxChars).c_str());
     lv_obj_set_style_text_font(title, font, 0);
-    lv_obj_set_style_text_color(title, lv_color_white(), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 10);
+    lv_obj_set_style_text_color(title, lv_color_hex(0xB0BEC5), 0);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 35);
 
+    // 3 cartoes de dias
     for (int i = 0; i < 3; i++) {
         lv_obj_t* col = lv_obj_create(overlay);
-        lv_obj_set_size(col, 72, 170);
-        lv_obj_align(col, LV_ALIGN_LEFT_MID, 6 + i * 78, 14);
+        lv_obj_set_size(col, 72, 166);
+        lv_obj_align(col, LV_ALIGN_LEFT_MID, 6 + i * 78, 28);
         lv_obj_set_style_bg_color(col, lv_color_hex(0x202020), 0);
         lv_obj_set_style_border_width(col, 0, 0);
         lv_obj_set_style_radius(col, 8, 0);
@@ -228,6 +283,7 @@ static void ShowOverlay(const Days& days, const std::string& city) {
 
         lv_obj_t* nome = lv_label_create(col);
         lv_label_set_text(nome, days[i].name);
+        lv_obj_set_style_text_font(nome, font, 0);
         lv_obj_set_style_text_color(nome, lv_color_white(), 0);
         lv_obj_align(nome, LV_ALIGN_TOP_MID, 0, 2);
 
@@ -235,11 +291,12 @@ static void ShowOverlay(const Days& days, const std::string& city) {
         MakeIcon(col, days[i].code);
 
         lv_obj_t* info = lv_label_create(col);
-        lv_label_set_text_fmt(info, "%s\n%d/%d\n%d%%", Condition(days[i].code),
-                              days[i].tmin, days[i].tmax, days[i].rain);
+        lv_label_set_text_fmt(info, "%d°C\n%d°C\n%s",
+                              days[i].tmax, days[i].tmin, Condition(days[i].code));
+        lv_obj_set_style_text_font(info, font, 0);
         lv_obj_set_style_text_color(info, lv_color_white(), 0);
         lv_obj_set_style_text_align(info, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_line_space(info, 4, 0);
+        lv_obj_set_style_text_line_space(info, 1, 0);
         lv_obj_align(info, LV_ALIGN_BOTTOM_MID, 0, -2);
     }
 
@@ -267,9 +324,9 @@ static bool Parse(const std::string& payload, std::string& city, Days& days) {
     if (parts.size() < 4) return false;
     city = parts[0];
     for (int i = 0; i < 3; i++) {
-        char name[8] = {0};
+        char name[12] = {0};
         int tmin = 0, tmax = 0, rain = 0, code = 0;
-        if (sscanf(parts[i + 1].c_str(), "%7[^,],%d,%d,%d,%d", name, &tmin, &tmax, &rain, &code) != 5) {
+        if (sscanf(parts[i + 1].c_str(), "%11[^,],%d,%d,%d,%d", name, &tmin, &tmax, &rain, &code) != 5) {
             return false;
         }
         snprintf(days[i].name, sizeof(days[i].name), "%s", name);
@@ -293,6 +350,7 @@ void WeatherScreen_ShowFromServer(const char* payload) {
         s_last_days = days;
         s_last_city = city;
         s_has_last_weather = true;
+        SaveCityToNvs(city);
         ESP_LOGI(TAG, "Clima de %s", city.c_str());
         ShowOverlay(days, city);
     });
@@ -306,6 +364,7 @@ void WeatherScreen_ShowIdleSaver() {
         if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
             return;
         }
+        EnsureCityLoaded();
         if (s_has_last_weather) {
             ShowOverlay(s_last_days, s_last_city);
             s_idle_saver_mode = true;
@@ -316,6 +375,7 @@ void WeatherScreen_ShowIdleSaver() {
         DisplayLockGuard lock(display);
         CloseOverlay();
         s_idle_saver_mode = true;
+
         overlay = lv_obj_create(lv_layer_top());
         lv_obj_set_size(overlay, LV_PCT(100), LV_PCT(100));
         lv_obj_set_pos(overlay, 0, 0);
