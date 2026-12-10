@@ -32,6 +32,10 @@ struct Day {
 };
 using Days = std::array<Day, 3>;
 static lv_obj_t* overlay = nullptr;
+static Days s_last_days{};
+static std::string s_last_city;
+static bool s_has_last_weather = false;
+static bool s_idle_saver_mode = false;
 
 static const char* Condition(int code) {
     if (code == 0) return "Sol";
@@ -284,6 +288,10 @@ void WeatherScreen_ShowFromServer(const char* payload) {
         if (!Parse(p, city, days)) {
             ESP_LOGW(TAG, "Dados de clima invalidos: %s", p.c_str());
             return;
+        s_last_days = days;
+        s_last_city = city;
+        s_has_last_weather = true;
+            
         }
         ESP_LOGI(TAG, "Clima de %s", city.c_str());
         ShowOverlay(days, city);
@@ -292,3 +300,41 @@ void WeatherScreen_ShowFromServer(const char* payload) {
 
 // Antigo gatilho por palavra-chave: desativado (agora o servidor decide e manda os dados).
 void WeatherScreen_MaybeShow(const char*) {}
+
+void WeatherScreen_ShowIdleSaver() {
+    Application::GetInstance().Schedule([]() {
+        if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
+            return;
+        }
+        if (s_has_last_weather) {
+            ShowOverlay(s_last_days, s_last_city);
+            s_idle_saver_mode = true;
+            return;
+        }
+        // Caso ainda não tenha recebido clima do servidor, mostra uma tela simples de repouso
+        auto display = Board::GetInstance().GetDisplay();
+        DisplayLockGuard lock(display);
+        CloseOverlay();
+        s_idle_saver_mode = true;
+        overlay = lv_obj_create(lv_layer_top());
+        lv_obj_set_size(overlay, LV_PCT(100), LV_PCT(100));
+        lv_obj_set_pos(overlay, 0, 0);
+        lv_obj_set_style_bg_color(overlay, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(overlay, 0, 0);
+        lv_obj_set_style_pad_all(overlay, 0, 0);
+        lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t* lbl = lv_label_create(overlay);
+        lv_label_set_text(lbl, "Aguardando clima...");
+        lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
+        lv_obj_center(lbl);
+    });
+}
+
+void WeatherScreen_Close() {
+    Application::GetInstance().Schedule([]() {
+        s_idle_saver_mode = false;
+        CloseOverlay();
+    });
+}
