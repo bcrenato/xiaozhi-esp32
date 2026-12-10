@@ -44,8 +44,8 @@ static bool s_idle_saver_mode = false;
 
 static Days s_last_days{{
     Day{"HOJE", 20, 30, 20, 0},
-    Day{"AMANHÃ", 21, 28, 30, 2},
-    Day{"DEPOIS", 19, 25, 70, 61},
+    Day{"SEX", 21, 28, 30, 2},
+    Day{"SAB", 19, 25, 70, 61},
 }};
 static std::string s_last_city = "NILÓPOLIS";
 static bool s_has_last_weather = true;
@@ -78,6 +78,20 @@ static const char* Condition(int code) {
     if (code >= 80 && code <= 82) return "Pancadas";
     if (code >= 95) return "Trovoada";
     return "Variavel";
+}
+
+static void FillWeekdays(Days& days) {
+    static const char* kShortWeekdays[7] = {"DOM", "SEG", "TER", "QUA", "QUI", "SEX", "SAB"};
+    snprintf(days[0].name, sizeof(days[0].name), "HOJE");
+
+    time_t now = time(nullptr);
+    struct tm tm_info;
+    if (now > 1700000000 && localtime_r(&now, &tm_info)) {
+        for (int i = 1; i < 3; i++) {
+            int wday = (tm_info.tm_wday + i) % 7;
+            snprintf(days[i].name, sizeof(days[i].name), "%s", kShortWeekdays[wday]);
+        }
+    }
 }
 
 static std::string TruncateUtf8(const std::string& s, int max_chars) {
@@ -237,6 +251,9 @@ static void ShowOverlay(const Days& days, const std::string& city) {
     CloseOverlay();
     s_idle_saver_mode = false;
 
+    Days days_to_show = days;
+    FillWeekdays(days_to_show);
+
     overlay = lv_obj_create(lv_layer_top());
     lv_obj_set_size(overlay, LV_PCT(100), LV_PCT(100));
     lv_obj_set_pos(overlay, 0, 0);
@@ -248,33 +265,28 @@ static void ShowOverlay(const Days& days, const std::string& city) {
     lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
 
     const lv_font_t* font = lv_obj_get_style_text_font(lv_screen_active(), LV_PART_MAIN);
+    const lv_font_t* clock_font = &lv_font_montserrat_20;
 
-    // Hora no topo
+    // Hora em destaque no topo
     clock_label = lv_label_create(overlay);
     lv_label_set_text(clock_label, "--:--");
-    lv_obj_set_style_text_font(clock_label, font, 0);
+    lv_obj_set_style_text_font(clock_label, clock_font, 0);
     lv_obj_set_style_text_color(clock_label, lv_color_hex(0x64D8FF), 0);
     lv_obj_align(clock_label, LV_ALIGN_TOP_MID, 0, 2);
     UpdateClockLabel();
 
-    // Titulo e cidade
-    lv_obj_t* sub = lv_label_create(overlay);
-    lv_label_set_text(sub, "PREVISÃO - 3 DIAS");
-    lv_obj_set_style_text_font(sub, font, 0);
-    lv_obj_set_style_text_color(sub, lv_color_white(), 0);
-    lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, 18);
-
+    // Cidade logo abaixo da hora
     lv_obj_t* title = lv_label_create(overlay);
     lv_label_set_text(title, TruncateUtf8(city, kCityMaxChars).c_str());
     lv_obj_set_style_text_font(title, font, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(0xB0BEC5), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 35);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 26);
 
     // 3 cartoes de dias
     for (int i = 0; i < 3; i++) {
         lv_obj_t* col = lv_obj_create(overlay);
-        lv_obj_set_size(col, 72, 166);
-        lv_obj_align(col, LV_ALIGN_LEFT_MID, 6 + i * 78, 28);
+        lv_obj_set_size(col, 72, 168);
+        lv_obj_align(col, LV_ALIGN_LEFT_MID, 6 + i * 78, 26);
         lv_obj_set_style_bg_color(col, lv_color_hex(0x202020), 0);
         lv_obj_set_style_border_width(col, 0, 0);
         lv_obj_set_style_radius(col, 8, 0);
@@ -282,17 +294,18 @@ static void ShowOverlay(const Days& days, const std::string& city) {
         lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
 
         lv_obj_t* nome = lv_label_create(col);
-        lv_label_set_text(nome, days[i].name);
+        lv_label_set_text(nome, days_to_show[i].name);
         lv_obj_set_style_text_font(nome, font, 0);
         lv_obj_set_style_text_color(nome, lv_color_white(), 0);
         lv_obj_align(nome, LV_ALIGN_TOP_MID, 0, 2);
 
-        ESP_LOGI(TAG, "Dia %d codigo=%d", i, days[i].code);
-        MakeIcon(col, days[i].code);
+        ESP_LOGI(TAG, "Dia %d codigo=%d", i, days_to_show[i].code);
+        MakeIcon(col, days_to_show[i].code);
 
         lv_obj_t* info = lv_label_create(col);
         lv_label_set_text_fmt(info, "%d°C\n%d°C\n%s",
-                              days[i].tmax, days[i].tmin, Condition(days[i].code));
+                              days_to_show[i].tmax, days_to_show[i].tmin,
+                              Condition(days_to_show[i].code));
         lv_obj_set_style_text_font(info, font, 0);
         lv_obj_set_style_text_color(info, lv_color_white(), 0);
         lv_obj_set_style_text_align(info, LV_TEXT_ALIGN_CENTER, 0);
