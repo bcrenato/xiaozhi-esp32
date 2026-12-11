@@ -242,6 +242,12 @@ static void PollCb(lv_timer_t* timer) {
     uint32_t elapsed = lv_tick_elaps(shown_at);
     bool speaking = Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking;
 
+    ESP_LOGI(TAG, "Poll: overlay=%p hidden=%d idle_saver=%d speaking=%d",
+         overlay,
+         overlay ? lv_obj_has_flag(overlay, LV_OBJ_FLAG_HIDDEN) : -1,
+         s_idle_saver_mode,
+         speaking);
+
     if (speaking) {
         heard_speaking = true;
         not_speaking_since = 0;
@@ -271,6 +277,8 @@ static void ShowOverlay(const Days& days, const std::string& city) {
 
     CloseOverlay();
     s_idle_saver_mode = false;
+
+    ESP_LOGI(TAG, "ShowOverlay: criando tela de clima para %s", city.c_str());
 
     Days days_to_show = days;
     FillWeekdays(days_to_show);
