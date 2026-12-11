@@ -21,7 +21,7 @@
 static constexpr int kMaxShowMs = 60000;      // limite maximo com a tela aberta
 static constexpr int kMinShowMs = 3000;       // tempo minimo na tela
 static constexpr int kAfterSpeechMs = 2500;   // fica mais um pouco depois da fala
-static constexpr int kPollMs = 300;           // checagem do estado
+static constexpr int kPollMs = 1000;           // checagem do estado
 static constexpr int kCityMaxChars = 22;
 // ----------------------------------------------------------------------------
 
@@ -200,31 +200,45 @@ static void MakeIcon(lv_obj_t* parent, int code) {
 // ------------------------------------------------------------------------------
 
 static void CloseOverlay() {
-    if (overlay) {
-        lv_obj_delete(overlay);
-        overlay = nullptr;
-    }
-    clock_label = nullptr;
     if (poll_timer) {
         lv_timer_t* t = poll_timer;
         poll_timer = nullptr;
         lv_timer_delete(t);
     }
+    if (overlay) {
+        lv_obj_t* o = overlay;
+        overlay = nullptr;
+        clock_label = nullptr;
+        lv_obj_delete(o);
+    } else {
+        clock_label = nullptr;
+    }
 }
 
 static void UpdateClockLabel() {
     if (!overlay || !clock_label) return;
+    if (lv_obj_has_flag(overlay, LV_OBJ_FLAG_HIDDEN)) return;
+
     time_t now = time(nullptr);
     struct tm tm_info;
     if (now > 1700000000 && localtime_r(&now, &tm_info)) {
         char time_buf[16];
         strftime(time_buf, sizeof(time_buf), "%H:%M", &tm_info);
-        lv_label_set_text(clock_label, time_buf);
+        if (strcmp(lv_label_get_text(clock_label), time_buf) != 0) {
+            lv_label_set_text(clock_label, time_buf);
+        }
     }
 }
 
-// Fecha quando a placa terminou de falar (ou no limite maximo) quando nao estiver em repouso.
-static void PollCb(lv_timer_t*) {
+// Oculta e pausa o timer dentro do PollCb em vez de deletar widgets/timer no meio do tick.
+static void PollCb(lv_timer_t* timer) {
+    if (!overlay) {
+        if (timer) {
+            lv_timer_pause(timer);
+        }
+        return;
+    }
+
     uint32_t elapsed = lv_tick_elaps(shown_at);
     bool speaking = Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking;
 
@@ -240,11 +254,14 @@ static void PollCb(lv_timer_t*) {
     bool speech_done = heard_speaking && not_speaking_since != 0 &&
                        lv_tick_elaps(not_speaking_since) > kAfterSpeechMs;
     if (!s_idle_saver_mode && ((speech_done && elapsed > kMinShowMs) || elapsed > kMaxShowMs)) {
-        ESP_LOGI(TAG, "Fechando clima (speech_done=%d, elapsed=%lu, state=%d)",
+        ESP_LOGI(TAG, "Ocultando clima (speech_done=%d, elapsed=%lu, state=%d)",
                  speech_done,
                  static_cast<unsigned long>(elapsed),
                  static_cast<int>(Application::GetInstance().GetDeviceState()));
-        CloseOverlay();
+        lv_obj_add_flag(overlay, LV_OBJ_FLAG_HIDDEN);
+        if (timer) {
+            lv_timer_pause(timer);
+        }
     }
 }
 
