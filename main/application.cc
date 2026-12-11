@@ -1065,9 +1065,8 @@ void Application::HandleStateChangedEvent() {
     // the Listening case below re-arms it when needed.
     pending_listening_start_ = false;
 
-    if (new_state != kDeviceStateIdle) {
-        WeatherScreen_Close();
-    }
+   // A tela de clima não será fechada automaticamente
+// durante as mudanças de estado.
 
     auto& board = Board::GetInstance();
     auto display = board.GetDisplay();
