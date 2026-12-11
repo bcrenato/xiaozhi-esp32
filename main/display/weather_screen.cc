@@ -275,6 +275,11 @@ static void ShowOverlay(const Days& days, const std::string& city) {
     auto display = Board::GetInstance().GetDisplay();
     DisplayLockGuard lock(display);
 
+    if (!lock) {
+        ESP_LOGE(TAG, "Falha ao bloquear display para mostrar clima");
+        return;
+    }
+
     CloseOverlay();
     s_idle_saver_mode = false;
 
