@@ -265,7 +265,7 @@ static void ShowOverlay(const Days& days, const std::string& city) {
     lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
 
     const lv_font_t* font = lv_obj_get_style_text_font(lv_screen_active(), LV_PART_MAIN);
-    const lv_font_t* clock_font = &lv_font_montserrat_20;
+    const lv_font_t* clock_font = &lv_font_montserrat_14;
 
     // Hora em destaque no topo
     clock_label = lv_label_create(overlay);
