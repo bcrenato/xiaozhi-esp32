@@ -432,9 +432,20 @@ void WeatherScreen_ShowIdleSaver() {
     });
 }
 
+
 void WeatherScreen_Close() {
     Application::GetInstance().Schedule([]() {
+        auto display = Board::GetInstance().GetDisplay();
+        DisplayLockGuard lock(display);
+
+        if (!lock) {
+            ESP_LOGE(TAG, "Nao foi possivel bloquear o display para fechar o clima");
+            return;
+        }
+
         s_idle_saver_mode = false;
         CloseOverlay();
+
+        ESP_LOGI(TAG, "Tela de clima fechada com seguranca");
     });
 }
