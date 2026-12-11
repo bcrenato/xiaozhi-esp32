@@ -334,10 +334,16 @@ static void ShowOverlay(const Days& days, const std::string& city) {
         lv_obj_align(info, LV_ALIGN_BOTTOM_MID, 0, -2);
     }
 
+   lv_obj_remove_flag(overlay, LV_OBJ_FLAG_HIDDEN);
     shown_at = lv_tick_get();
     heard_speaking = false;
     not_speaking_since = 0;
-    poll_timer = lv_timer_create(PollCb, kPollMs, nullptr);
+    if (!poll_timer) {
+        poll_timer = lv_timer_create(PollCb, kPollMs, nullptr);
+    } else {
+        lv_timer_set_period(poll_timer, kPollMs);
+        lv_timer_resume(poll_timer);
+    }
 }
 
 // Formato enviado pelo servidor:
