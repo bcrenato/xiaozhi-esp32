@@ -230,7 +230,10 @@ void Application::Run() {
             HandleActivationDoneEvent();
         }
 
-        if (bits & MAIN_EVENT_STATE_CHANGED) {
+       if (bits & MAIN_EVENT_STATE_CHANGED) {
+            if (GetDeviceState() != kDeviceStateIdle) {
+                WeatherScreen_Close();
+            }
             HandleStateChangedEvent();
         }
 
@@ -278,6 +281,8 @@ void Application::Run() {
         }
 
         if (bits & MAIN_EVENT_WAKE_WORD_DETECTED) {
+            HideStartupWakeWordHint();
+            WeatherScreen_Close();
             HandleWakeWordDetectedEvent();
         }
 
@@ -323,7 +328,9 @@ void Application::Run() {
         if (bits & MAIN_EVENT_STARTUP_HINT_TIMEOUT) {
             HideStartupWakeWordHint();
         }
-        ShowStartupWakeWordHint();
+        if (pending_startup_wake_word_hint_ && GetDeviceState() == kDeviceStateIdle) {
+            ShowStartupWakeWordHint();
+        }
     }
 }
 
