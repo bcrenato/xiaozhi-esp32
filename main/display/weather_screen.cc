@@ -406,8 +406,11 @@ void WeatherScreen_ShowIdleSaver() {
         }
         EnsureCityLoaded();
         if (s_has_last_weather) {
-            s_idle_saver_mode = true;
             ShowOverlay(s_last_days, s_last_city);
+            s_idle_saver_mode = true;
+        
+            ESP_LOGI(TAG, "Protecao de tela exibindo clima de %s",
+                     s_last_city.c_str());
             return;
         }
         // Caso ainda não tenha recebido clima do servidor, mostra uma tela simples de repouso
