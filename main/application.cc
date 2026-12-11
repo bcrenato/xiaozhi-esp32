@@ -694,6 +694,7 @@ void Application::InitializeProtocol() {
             } else if (strcmp(state->valuestring, "sentence_start") == 0) {
                 auto text = cJSON_GetObjectItem(root, "text");
                 if (cJSON_IsString(text)) {
+                    ESP_LOGI(TAG, "SENTENCE_START recebido: %s", text->valuestring);
                     // marca enviada pelo plugin de radio: abre a tela "Tocando agora"
                     if (strncmp(text->valuestring, "RADIO|", 6) == 0) {
                         RadioScreen_Show(text->valuestring + 6);
