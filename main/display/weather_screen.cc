@@ -231,6 +231,7 @@ static void UpdateClockLabel() {
 }
 
 // Oculta e pausa o timer dentro do PollCb em vez de deletar widgets/timer no meio do tick.
+// Oculta e pausa o timer dentro do PollCb em vez de deletar widgets/timer no meio do tick.
 static void PollCb(lv_timer_t* timer) {
     if (!overlay) {
         if (timer) {
@@ -239,14 +240,27 @@ static void PollCb(lv_timer_t* timer) {
         return;
     }
 
+    auto state = Application::GetInstance().GetDeviceState();
+
+    // Se estava na protecao de tela e saiu do repouso (ex: falou Alexa ou apertou botao), oculta na hora
+    if (s_idle_saver_mode && state != kDeviceStateIdle) {
+        ESP_LOGI(TAG, "Saindo do repouso (state=%d): ocultando clima", static_cast<int>(state));
+        s_idle_saver_mode = false;
+        lv_obj_add_flag(overlay, LV_OBJ_FLAG_HIDDEN);
+        if (timer) {
+            lv_timer_pause(timer);
+        }
+        return;
+    }
+
     uint32_t elapsed = lv_tick_elaps(shown_at);
-    bool speaking = Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking;
+    bool speaking = (state == kDeviceStateSpeaking);
 
     ESP_LOGI(TAG, "Poll: overlay=%p hidden=%d idle_saver=%d speaking=%d",
-         overlay,
-         overlay ? lv_obj_has_flag(overlay, LV_OBJ_FLAG_HIDDEN) : -1,
-         s_idle_saver_mode,
-         speaking);
+             overlay,
+             overlay ? lv_obj_has_flag(overlay, LV_OBJ_FLAG_HIDDEN) : -1,
+             s_idle_saver_mode,
+             speaking);
 
     if (speaking) {
         heard_speaking = true;
@@ -263,7 +277,7 @@ static void PollCb(lv_timer_t* timer) {
         ESP_LOGI(TAG, "Ocultando clima (speech_done=%d, elapsed=%lu, state=%d)",
                  speech_done,
                  static_cast<unsigned long>(elapsed),
-                 static_cast<int>(Application::GetInstance().GetDeviceState()));
+                 static_cast<int>(state));
         lv_obj_add_flag(overlay, LV_OBJ_FLAG_HIDDEN);
         if (timer) {
             lv_timer_pause(timer);
@@ -419,8 +433,9 @@ void WeatherScreen_ShowIdleSaver() {
         }
         EnsureCityLoaded();
         if (s_has_last_weather) {
+             s_idle_saver_mode = true;
             ShowOverlay(s_last_days, s_last_city);
-            s_idle_saver_mode = true;
+           
         
             ESP_LOGI(TAG, "Protecao de tela exibindo clima de %s",
                      s_last_city.c_str());
