@@ -680,6 +680,9 @@ void Application::InitializeProtocol() {
                 });
             } else if (strcmp(state->valuestring, "stop") == 0) {
                 Schedule([this]() {
+                    ESP_LOGI(TAG, "TTS stop recebido (state=%d, mode=%d)",
+                             static_cast<int>(GetDeviceState()),
+                             static_cast<int>(listening_mode_));
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
