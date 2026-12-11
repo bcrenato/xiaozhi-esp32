@@ -273,7 +273,8 @@ static void PollCb(lv_timer_t* timer) {
 
     bool speech_done = heard_speaking && not_speaking_since != 0 &&
                        lv_tick_elaps(not_speaking_since) > kAfterSpeechMs;
-    if (!s_idle_saver_mode && ((speech_done && elapsed > kMinShowMs) || elapsed > kMaxShowMs)) {
+    bool is_idle_state = s_idle_saver_mode || (state == kDeviceStateIdle);
+    if (!is_idle_state && ((speech_done && elapsed > kMinShowMs) || elapsed > kMaxShowMs)) {
         ESP_LOGI(TAG, "Ocultando clima (speech_done=%d, elapsed=%lu, state=%d)",
                  speech_done,
                  static_cast<unsigned long>(elapsed),
