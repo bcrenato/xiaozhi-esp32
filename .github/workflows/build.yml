@@ -97,6 +97,16 @@ jobs:
           fi
           python scripts/build.py "$BOARD" --name "$VARIANT" "${OPTIONS[@]}"
 
+
+      - name: Decodificar Backtrace
+        if: always()
+        shell: bash
+        run: |
+          source "$IDF_PATH/export.sh"
+          ELF=$(find build -maxdepth 2 -name "*.elf" | head -n 1)
+          echo "ELF encontrado: $ELF"
+          xtensa-esp32s3-elf-addr2line -pfiaC -e "$ELF" 0x42106E38 0x4037D223 0x420CD731 0x420CA09F 0x420CA0D0 0x420CA183 0x420CD3D3 0x42025C8A 0x4202AA74 0x420090AD
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
