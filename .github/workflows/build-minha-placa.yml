@@ -17,6 +17,16 @@ jobs:
           . $IDF_PATH/export.sh
           python scripts/build.py bread-compact-wifi-lcd --language pt-BR --wake-word wn9_alexa --zip
 
+      - name: Decodificar Backtrace
+        if: always()
+        run: |
+          . $IDF_PATH/export.sh
+          ELF=$(find build releases -name "*.elf" 2>/dev/null | head -n 1)
+          echo "ELF encontrado: $ELF"
+          if [ -n "$ELF" ]; then
+            xtensa-esp32s3-elf-addr2line -pfiaC -e "$ELF" 0x42106E38 0x4037D223 0x420CD731 0x420CA09F 0x420CA0D0 0x420CA183 0x420CD3D3 0x42025C8A 0x4202AA74 0x420090AD
+          fi
+    
       - name: Juntar firmware e assets
         run: |
           test -f meus_assets/assets.bin || { echo "ERRO: falta meus_assets/assets.bin no repositorio"; exit 1; }
