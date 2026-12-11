@@ -704,11 +704,13 @@ void Application::InitializeProtocol() {
                     ESP_LOGI(TAG, "SENTENCE_START recebido: %s", text->valuestring);
                     // marca enviada pelo plugin de radio: abre a tela "Tocando agora"
                     if (strncmp(text->valuestring, "RADIO|", 6) == 0) {
+                        Schedule([this]() { HideStartupWakeWordHint(); });
                         RadioScreen_Show(text->valuestring + 6);
                         return;
                     }
                     // dados de clima enviados pelo plugin: abre a tela de 3 dias
                     if (strncmp(text->valuestring, "CLIMA|", 6) == 0) {
+                        Schedule([this]() { HideStartupWakeWordHint(); });
                         WeatherScreen_ShowFromServer(text->valuestring + 6);
                         return;
                     }
