@@ -218,11 +218,11 @@ void RadioPlayer::RunStreamLoop() {
             bytes_since_meta += read_len;
         }
 
-        if (codec && !stop_requested_.load()) {
-            // Envia os samples/bytes ao codec de saída
-            int samples = read_len / 2;
-            if (samples > 0) {
-                codec->Write(reinterpret_cast<const int16_t*>(buf.data()), samples);
+        if (codec && !stop_requested_.load() && read_len > 0) {
+            std::vector<int16_t> pcm_data(read_len / sizeof(int16_t));
+            std::memcpy(pcm_data.data(), buf.data(), pcm_data.size() * sizeof(int16_t));
+            if (!pcm_data.empty()) {
+                codec->OutputData(pcm_data);
             }
         }
     }
