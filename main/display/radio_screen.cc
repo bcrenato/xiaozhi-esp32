@@ -72,7 +72,7 @@ void RadioScreen::Show(lv_obj_t* parent, const std::string& station_name, const 
     lv_label_set_long_mode(station_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(station_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(station_label_, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(station_label_, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(station_label_, &lv_font_montserrat_14, 0);
     lv_obj_align(station_label_, LV_ALIGN_TOP_MID, 0, 62);
 
     // 3. Nome da música que está tocando no momento (no lugar de "espectro")
@@ -82,7 +82,7 @@ void RadioScreen::Show(lv_obj_t* parent, const std::string& station_name, const 
     lv_label_set_long_mode(track_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(track_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(track_label_, lv_color_hex(0xD0DAE2), 0);
-    lv_obj_set_style_text_font(track_label_, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(track_label_, &lv_font_montserrat_14, 0);
     lv_obj_align(track_label_, LV_ALIGN_TOP_MID, 0, 106);
 
     // 4. Analisador de espectro na base
