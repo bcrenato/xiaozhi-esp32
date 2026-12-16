@@ -14,7 +14,7 @@ jobs:
           submodules: recursive
 
       - name: Configurar ESP-IDF v6.0.1
-        uses: espressif/setup-idf-action@v1
+        uses: espressif/esp-idf-setup@v3
         with:
          idf-version: v6.0.1
          esp-target: esp32s3
