@@ -1,204 +1,216 @@
 #include "radio_screen.h"
+#include <cmath>
+#include <cstdlib>
 
-#include <array>
-#include <cstdio>
-#include <string>
+RadioScreen::RadioScreen() = default;
 
-#include <esp_log.h>
-#include <esp_random.h>
-#include <lvgl.h>
-
-#include "application.h"
-#include "board.h"
-#include "display.h"
-
-#define TAG "RadioScreen"
-
-// ---- Ajustes ---------------------------------------------------------------
-static constexpr int kBars = 18;               // quantidade de barras
-static constexpr int kBarW = 9;                // largura de cada barra
-static constexpr int kGap = 3;                 // espaco entre barras
-static constexpr int kMaxH = 90;               // altura maxima das barras
-static constexpr int kBottomMargin = 14;       // margem de baixo
-static constexpr int kTickMs = 80;             // velocidade da animacao
-static constexpr int kMaxShowMs = 35 * 60 * 1000;  // limite de seguranca
-static constexpr int kAfterSpeechMs = 1500;    // fecha depois de parar de tocar
-static constexpr int kNameMaxChars = 18;
-// ----------------------------------------------------------------------------
-
-struct Bar {
-    lv_obj_t* bar;
-    lv_obj_t* peak;
-    float h;
-    float target;
-    float peak_h;
-};
-
-static std::array<Bar, kBars> bars;
-static lv_obj_t* overlay = nullptr;
-static lv_timer_t* timer = nullptr;
-static uint32_t shown_at = 0;
-static uint32_t not_speaking_since = 0;
-static bool heard_speaking = false;
-static int tick = 0;
-static int base_y = 0;
-
-static std::string TruncateUtf8(const std::string& s, int max_chars) {
-    int chars = 0;
-    for (size_t i = 0; i < s.size(); i++) {
-        if ((static_cast<unsigned char>(s[i]) & 0xC0) != 0x80) {  // inicio de caractere
-            if (chars == max_chars) return s.substr(0, i);
-            chars++;
-        }
-    }
-    return s;
+RadioScreen::~RadioScreen() {
+    Hide();
 }
 
-static void Close() {
-    if (overlay) {
-        lv_obj_delete(overlay);
-        overlay = nullptr;
+void RadioScreen::Hide() {
+    if (anim_timer_) {
+        lv_timer_del(anim_timer_);
+        anim_timer_ = nullptr;
     }
-    if (timer) {
-        lv_timer_t* t = timer;
-        timer = nullptr;
-        lv_timer_delete(t);
+    columns_.clear();
+    if (container_) {
+        lv_obj_del(container_);
+        container_ = nullptr;
+    }
+    header_label_ = nullptr;
+    station_label_ = nullptr;
+    lyric_label_ = nullptr;
+    spectrum_container_ = nullptr;
+}
+
+lv_color_t RadioScreen::GetSegmentColor(int col_idx, int seg_idx) const {
+    // Colunas da esquerda/centro-esquerda (graves) sobem de verde -> amarelo -> vermelho
+    // Colunas do centro-direita/direita (médios/agudos) usam azul -> ciano -> verde/amarelo
+    if (col_idx < 8) {
+        if (seg_idx >= 9) return lv_color_hex(0xFF3B30); // Vermelho pico
+        if (seg_idx >= 6) return lv_color_hex(0xFFCC00); // Amarelo
+        return lv_color_hex(0x28CD41);                    // Verde
+    } else if (col_idx < 15) {
+        if (seg_idx >= 7) return lv_color_hex(0x5AC8FA); // Ciano claro
+        return lv_color_hex(0x0A84FF);                    // Azul vibrante
+    } else {
+        if (seg_idx >= 8) return lv_color_hex(0xFFCC00); // Amarelo
+        if (seg_idx >= 5) return lv_color_hex(0x34C759); // Verde
+        return lv_color_hex(0x30B0C7);                    // Ciano-azulado
     }
 }
 
-static uint32_t BarColor(float h) {
-    float f = h / kMaxH;
-    if (f < 0.55f) return 0x2ECC40;  // verde
-    if (f < 0.80f) return 0xFFDC00;  // amarelo
-    return 0xFF4136;                 // vermelho
-}
+void RadioScreen::Show(lv_obj_t* parent, const std::string& station_name, const std::string& now_playing_text) {
+    if (!parent) return;
 
-// Roda a cada kTickMs: anima as barras e confere se a radio ainda esta tocando.
-static void Tick(lv_timer_t*) {
-    bool speaking = Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking;
-    uint32_t elapsed = lv_tick_elaps(shown_at);
-    if (speaking) {
-        heard_speaking = true;
-        not_speaking_since = 0;
-    } else if (not_speaking_since == 0) {
-        not_speaking_since = lv_tick_get();
-    }
-    bool stopped = !speaking && not_speaking_since != 0 &&
-                   lv_tick_elaps(not_speaking_since) > kAfterSpeechMs;
-    if (elapsed > kMaxShowMs || (heard_speaking && stopped) || (!heard_speaking && elapsed > 8000)) {
-        Close();
+    if (container_) {
+        UpdateStation(station_name);
+        UpdateTrackText(now_playing_text);
+        SetPlaying(true);
         return;
     }
 
-    tick++;
-    for (int i = 0; i < kBars; i++) {
-        Bar& b = bars[i];
-        if ((tick + i) % 4 == 0) {
-            float weight = 1.0f - 0.35f * i / kBars;  // graves um pouco mais altos
-            float r = (esp_random() % 1000) / 1000.0f;
-            b.target = 8 + r * (kMaxH - 8) * weight;
+    container_ = lv_obj_create(parent);
+    lv_obj_remove_style_all(container_);
+    lv_obj_set_size(container_, 240, 240);
+    lv_obj_set_pos(container_, 0, 0);
+    lv_obj_set_style_bg_color(container_, lv_color_hex(0x0B1116), 0);
+    lv_obj_set_style_bg_opa(container_, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(container_, LV_OBJ_FLAG_SCROLLABLE);
+
+    // 1. "TOCANDO AGORA" no topo
+    header_label_ = lv_label_create(container_);
+    lv_label_set_text(header_label_, "TOCANDO AGORA");
+    lv_obj_set_style_text_color(header_label_, lv_color_hex(0xB8C4CE), 0);
+    lv_obj_set_style_text_letter_space(header_label_, 2, 0);
+    lv_obj_set_style_text_font(header_label_, &lv_font_montserrat_14, 0);
+    lv_obj_align(header_label_, LV_ALIGN_TOP_MID, 0, 24);
+
+    // 2. Nome da Rádio em destaque (ex: "Rádio CBN")
+    station_label_ = lv_label_create(container_);
+    lv_label_set_text(station_label_, station_name.empty() ? "Rádio Online" : station_name.c_str());
+    lv_obj_set_width(station_label_, 220);
+    lv_label_set_long_mode(station_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_align(station_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(station_label_, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(station_label_, &lv_font_montserrat_28, 0);
+    lv_obj_align(station_label_, LV_ALIGN_TOP_MID, 0, 62);
+
+    // 3. Texto dinâmico no lugar de "espectro" (letra / música / programa atual)
+    lyric_label_ = lv_label_create(container_);
+    lv_label_set_text(lyric_label_, now_playing_text.empty() ? "Ao vivo" : now_playing_text.c_str());
+    lv_obj_set_width(lyric_label_, 216);
+    lv_label_set_long_mode(lyric_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_align(lyric_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(lyric_label_, lv_color_hex(0xD0DAE2), 0);
+    lv_obj_set_style_text_font(lyric_label_, &lv_font_montserrat_18, 0);
+    lv_obj_align(lyric_label_, LV_ALIGN_TOP_MID, 0, 108);
+
+    // 4. Container do espectro na parte inferior
+    spectrum_container_ = lv_obj_create(container_);
+    lv_obj_remove_style_all(spectrum_container_);
+    lv_obj_set_size(spectrum_container_, 220, 84);
+    lv_obj_align(spectrum_container_, LV_ALIGN_BOTTOM_MID, 0, -14);
+    lv_obj_clear_flag(spectrum_container_, LV_OBJ_FLAG_SCROLLABLE);
+
+    BuildSpectrum();
+
+    is_playing_ = true;
+    anim_timer_ = lv_timer_create(AnimTimerCb, 75, this);
+}
+
+void RadioScreen::BuildSpectrum() {
+    columns_.clear();
+    columns_.resize(kBarCount);
+
+    const int col_width = 7;
+    const int col_gap = 3;
+    const int seg_height = 4;
+    const int seg_gap = 2;
+    const int total_w = kBarCount * col_width + (kBarCount - 1) * col_gap;
+    const int start_x = (220 - total_w) / 2;
+    const int base_y = 80;
+
+    for (int c = 0; c < kBarCount; ++c) {
+        int x = start_x + c * (col_width + col_gap);
+        columns_[c].current_level = 3 + (c % 5);
+        columns_[c].peak_level = columns_[c].current_level + 1;
+        columns_[c].peak_hold_ticks = 0;
+
+        for (int s = 0; s < kMaxSegments; ++s) {
+            lv_obj_t* seg = lv_obj_create(spectrum_container_);
+            lv_obj_remove_style_all(seg);
+            lv_obj_set_size(seg, col_width, seg_height);
+            int y = base_y - (s + 1) * (seg_height + seg_gap);
+            lv_obj_set_pos(seg, x, y);
+            lv_obj_set_style_radius(seg, 1, 0);
+            lv_obj_set_style_bg_color(seg, GetSegmentColor(c, s), 0);
+            lv_obj_set_style_bg_opa(seg, LV_OPA_COVER, 0);
+            columns_[c].segments[s] = seg;
         }
-        float d = b.target - b.h;
-        b.h += d * (d > 0 ? 0.6f : 0.35f);  // sobe rapido, desce mais devagar
-        if (b.h > b.peak_h) {
-            b.peak_h = b.h;
-        } else {
-            b.peak_h = b.peak_h - 1.5f;
-            if (b.peak_h < b.h) b.peak_h = b.h;
-        }
-        int hp = static_cast<int>(b.h);
-        if (hp < 3) hp = 3;
-        lv_obj_set_height(b.bar, hp);
-        lv_obj_set_y(b.bar, base_y - hp);
-        lv_obj_set_style_bg_color(b.bar, lv_color_hex(BarColor(b.h)), 0);
-        lv_obj_set_y(b.peak, base_y - static_cast<int>(b.peak_h) - 6);
+
+        // Ponto indicador de pico acima da barra
+        lv_obj_t* dot = lv_obj_create(spectrum_container_);
+        lv_obj_remove_style_all(dot);
+        lv_obj_set_size(dot, 4, 4);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(dot, lv_color_hex(0xFFCC00), 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        lv_obj_set_pos(dot, x + 1, base_y - (columns_[c].peak_level + 1) * (seg_height + seg_gap));
+        columns_[c].peak_dot = dot;
     }
 }
 
-static lv_obj_t* Rect(lv_obj_t* parent, int x, int y, int w, int h, int radius, uint32_t color) {
-    lv_obj_t* o = lv_obj_create(parent);
-    lv_obj_set_size(o, w, h);
-    lv_obj_set_pos(o, x, y);
-    lv_obj_set_style_radius(o, radius, 0);
-    lv_obj_set_style_bg_color(o, lv_color_hex(color), 0);
-    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(o, 0, 0);
-    lv_obj_set_style_pad_all(o, 0, 0);
-    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
-    return o;
-}
-
-static void Build(const std::string& station) {
-    auto display = Board::GetInstance().GetDisplay();
-    DisplayLockGuard lock(display);
-
-    Close();
-
-    // Fonte do projeto (a mesma da conversa), para aceitar acentos.
-    const lv_font_t* font = lv_obj_get_style_text_font(lv_screen_active(), LV_PART_MAIN);
-
-    overlay = lv_obj_create(lv_layer_top());
-    lv_obj_set_size(overlay, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_pos(overlay, 0, 0);
-    lv_obj_set_style_bg_color(overlay, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(overlay, 0, 0);
-    lv_obj_set_style_radius(overlay, 0, 0);
-    lv_obj_set_style_pad_all(overlay, 0, 0);
-    lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_update_layout(overlay);
-    int w = lv_obj_get_width(overlay);
-    int h = lv_obj_get_height(overlay);
-
-    // "TOCANDO AGORA"
-    lv_obj_t* title = lv_label_create(overlay);
-    lv_label_set_text(title, "TOCANDO AGORA");
-    lv_obj_set_style_text_color(title, lv_color_hex(0xB0B0B0), 0);
-    lv_obj_set_style_text_font(title, font, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, h * 7 / 100);
-
-    // Nome da radio (ampliado)
-    std::string name = TruncateUtf8(station, kNameMaxChars);
-    lv_obj_t* lbl = lv_label_create(overlay);
-    lv_obj_set_width(lbl, 150);
-    lv_label_set_text(lbl, name.c_str());
-    lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
-    lv_obj_set_style_text_font(lbl, font, 0);
-    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_transform_scale(lbl, 360, 0);  // 256 = tamanho normal
-    lv_obj_set_style_transform_pivot_x(lbl, 75, 0);
-    lv_obj_set_style_transform_pivot_y(lbl, 8, 0);
-    lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, h * 25 / 100);
-
-    // "ao vivo"
-    lv_obj_t* sub = lv_label_create(overlay);
-    lv_label_set_text(sub, "ao vivo");
-    lv_obj_set_style_text_color(sub, lv_color_hex(0x909090), 0);
-    lv_obj_set_style_text_font(sub, font, 0);
-    lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, h * 45 / 100);
-
-    // Barras
-    base_y = h - kBottomMargin;
-    int total = kBars * (kBarW + kGap) - kGap;
-    int x0 = (w - total) / 2;
-    for (int i = 0; i < kBars; i++) {
-        int x = x0 + i * (kBarW + kGap);
-        bars[i].bar = Rect(overlay, x, base_y - 4, kBarW, 4, 2, 0x2ECC40);
-        bars[i].peak = Rect(overlay, x, base_y - 10, kBarW, 3, 1, 0xFFDC00);
-        bars[i].h = 4;
-        bars[i].target = 4;
-        bars[i].peak_h = 4;
+void RadioScreen::UpdateStation(const std::string& station_name) {
+    if (station_label_) {
+        lv_label_set_text(station_label_, station_name.empty() ? "Rádio Online" : station_name.c_str());
     }
-
-    shown_at = lv_tick_get();
-    not_speaking_since = 0;
-    tick = 0;
-    heard_speaking = Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking;
-    timer = lv_timer_create(Tick, kTickMs, nullptr);
-    ESP_LOGI(TAG, "Tela de radio: %s", name.c_str());
 }
 
-void RadioScreen_Show(const char* station) {
-    std::string name = station ? station : "";
-    Application::GetInstance().Schedule([name]() { Build(name); });
+void RadioScreen::UpdateTrackText(const std::string& now_playing_text) {
+    if (lyric_label_) {
+        lv_label_set_text(lyric_label_, now_playing_text.empty() ? "Ao vivo" : now_playing_text.c_str());
+    }
+}
+
+void RadioScreen::SetPlaying(bool playing) {
+    is_playing_ = playing;
+}
+
+void RadioScreen::AnimTimerCb(lv_timer_t* timer) {
+    auto* self = static_cast<RadioScreen*>(lv_timer_get_user_data(timer));
+    if (self) {
+        self->OnAnimTick();
+    }
+}
+
+void RadioScreen::OnAnimTick() {
+    if (!container_ || columns_.empty()) return;
+
+    phase_++;
+    const int seg_height = 4;
+    const int seg_gap = 2;
+    const int base_y = 80;
+
+    for (int c = 0; c < kBarCount; ++c) {
+        int target = 1;
+        if (is_playing_) {
+            // Envelope de frequência: graves mais altos à esquerda, médios no centro, agudos à direita
+            float envelope = (c < 7) ? 1.0f : ((c < 15) ? 0.72f : 0.82f);
+            float wave = std::sin(phase_ * 0.35f + c * 0.65f) * 0.5f + 0.5f;
+            int jitter = std::rand() % 4;
+            target = static_cast<int>((wave * 8.0f + jitter) * envelope) + 2;
+            if (target > kMaxSegments) target = kMaxSegments;
+        }
+
+        // Suavização da queda da barra
+        if (target >= columns_[c].current_level) {
+            columns_[c].current_level = target;
+        } else if (columns_[c].current_level > 1) {
+            columns_[c].current_level--;
+        }
+
+        // Atualiza o ponto de pico (peak hold)
+        if (columns_[c].current_level >= columns_[c].peak_level) {
+            columns_[c].peak_level = columns_[c].current_level;
+            columns_[c].peak_hold_ticks = 6;
+        } else if (columns_[c].peak_hold_ticks > 0) {
+            columns_[c].peak_hold_ticks--;
+        } else if (columns_[c].peak_level > columns_[c].current_level) {
+            columns_[c].peak_level--;
+        }
+
+        for (int s = 0; s < kMaxSegments; ++s) {
+            if (s < columns_[c].current_level) {
+                lv_obj_clear_flag(columns_[c].segments[s], LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(columns_[c].segments[s], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+
+        int peak_y = base_y - (columns_[c].peak_level + 1) * (seg_height + seg_gap);
+        if (peak_y < 0) peak_y = 0;
+        lv_obj_set_y(columns_[c].peak_dot, peak_y);
+    }
 }
