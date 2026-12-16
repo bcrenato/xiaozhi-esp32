@@ -141,8 +141,8 @@ void Application::Initialize() {
             std::string condition = properties["condition"].value<std::string>();
 
             auto display = Board::GetInstance().GetDisplay();
-            if (auto lcd = dynamic_cast<LcdDisplay*>(display)) {
-                lcd->ShowWeather(location.c_str(), temp.c_str(), condition.c_str());
+            if (display) {
+                static_cast<LcdDisplay*>(display)->ShowWeather(location.c_str(), temp.c_str(), condition.c_str());
             }
             return true;
         }
