@@ -1,5 +1,46 @@
 #pragma once
 
-// Mostra a tela "Tocando agora" (nome da radio + barras animadas) por cima da carinha.
-// Fecha sozinha quando a placa para de falar/tocar.
-void RadioScreen_Show(const char* station);
+#include <lvgl.h>
+#include <string>
+#include <vector>
+
+class RadioScreen {
+public:
+    RadioScreen();
+    ~RadioScreen();
+
+    void Show(lv_obj_t* parent, const std::string& station_name, const std::string& now_playing_text);
+    void UpdateTrackText(const std::string& now_playing_text);
+    void UpdateStation(const std::string& station_name);
+    void SetPlaying(bool playing);
+    void Hide();
+    bool IsVisible() const { return container_ != nullptr; }
+
+private:
+    static constexpr int kBarCount = 22;
+    static constexpr int kMaxSegments = 12;
+
+    lv_obj_t* container_ = nullptr;
+    lv_obj_t* header_label_ = nullptr;
+    lv_obj_t* station_label_ = nullptr;
+    lv_obj_t* lyric_label_ = nullptr;
+    lv_obj_t* spectrum_container_ = nullptr;
+
+    struct SpectrumColumn {
+        lv_obj_t* segments[kMaxSegments];
+        lv_obj_t* peak_dot;
+        int current_level;
+        int peak_level;
+        int peak_hold_ticks;
+    };
+
+    std::vector<SpectrumColumn> columns_;
+    lv_timer_t* anim_timer_ = nullptr;
+    bool is_playing_ = true;
+    uint32_t phase_ = 0;
+
+    void BuildSpectrum();
+    lv_color_t GetSegmentColor(int col_idx, int seg_idx) const;
+    static void AnimTimerCb(lv_timer_t* timer);
+    void OnAnimTick();
+};
