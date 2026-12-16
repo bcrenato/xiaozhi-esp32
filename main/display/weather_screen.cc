@@ -42,6 +42,11 @@ static bool heard_speaking = false;
 static uint32_t not_speaking_since = 0;
 static bool s_idle_saver_mode = false;
 
+static lv_obj_t* fx_layer = nullptr;
+static std::vector<lv_obj_t*> fx_objs;
+static std::vector<std::array<lv_point_precise_t, 2>> rain_pts;
+static std::vector<std::array<lv_point_precise_t, 4>> bolt_pts;
+
 static Days s_last_days{{
     Day{"HOJE", 20, 30, 20, 0},
     Day{"SEX", 21, 28, 30, 2},
@@ -198,8 +203,200 @@ static void MakeIcon(lv_obj_t* parent, int code) {
     }
 }
 // ------------------------------------------------------------------------------
+// ---- Tema dinamico e efeitos animados no LVGL ------------------------------
+struct WeatherVisualTheme {
+    uint32_t bg_color;
+    uint32_t card_color;
+    uint32_t clock_color;
+    uint32_t city_color;
+    uint32_t text_color;
+    int effect_mode;  // 0=limpo/azul, 1=nuvens, 2=chuva, 3=trovoada, 4=geada
+};
+
+static WeatherVisualTheme GetWeatherVisualTheme(const Day& today) {
+    if (today.tmin <= 0) {
+        return {0x0F2942, 0x1D4363, 0xB3E5FC, 0xE1F5FE, 0xFFFFFF, 4};
+    }
+    if (today.code >= 95) {
+        return {0x091326, 0x152847, 0xFFE066, 0x90E0EF, 0xFFFFFF, 3};
+    }
+    if (today.code >= 51 && today.code <= 82) {
+        return {0x082032, 0x113654, 0x64D8FF, 0xB8E1FF, 0xFFFFFF, 2};
+    }
+    if (today.code == 0) {
+        return {0x0B3954, 0x16557A, 0xFFD166, 0xE0F7FA, 0xFFFFFF, 0};
+    }
+    return {0x102A43, 0x1E4266, 0x72EFDD, 0xCFE8FF, 0xFFFFFF, 1};
+}
+
+static void ClearWeatherEffects() {
+    if (fx_layer) {
+        lv_anim_delete(fx_layer, nullptr);
+    }
+    for (lv_obj_t* obj : fx_objs) {
+        if (obj) {
+            lv_anim_delete(obj, nullptr);
+        }
+    }
+    fx_objs.clear();
+    rain_pts.clear();
+    bolt_pts.clear();
+    fx_layer = nullptr;
+}
+
+static void RainAnimYCb(void* var, int32_t v) {
+    lv_obj_t* obj = static_cast<lv_obj_t*>(var);
+    if (obj) {
+        lv_obj_set_y(obj, v);
+    }
+}
+
+static void CloudAnimXCb(void* var, int32_t v) {
+    lv_obj_t* obj = static_cast<lv_obj_t*>(var);
+    if (obj) {
+        lv_obj_set_x(obj, v);
+    }
+}
+
+static void BoltAnimOpaCb(void* var, int32_t v) {
+    lv_obj_t* obj = static_cast<lv_obj_t*>(var);
+    if (obj) {
+        lv_obj_set_style_opa(obj, static_cast<lv_opa_t>(v), 0);
+    }
+}
+
+static void BuildWeatherEffects(lv_obj_t* parent, int mode, int code) {
+    ClearWeatherEffects();
+    if (!parent) return;
+
+    fx_layer = lv_obj_create(parent);
+    lv_obj_set_size(fx_layer, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_pos(fx_layer, 0, 0);
+    lv_obj_set_style_bg_opa(fx_layer, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(fx_layer, 0, 0);
+    lv_obj_set_style_pad_all(fx_layer, 0, 0);
+    lv_obj_remove_flag(fx_layer, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(fx_layer, LV_OBJ_FLAG_CLICKABLE);
+
+    if (mode == 2 || mode == 3) {
+        // Chuva / Garoa / Pancadas / Trovoada: tracos inclinados caindo
+        int drops_count = (code >= 80 || mode == 3) ? 18 : ((code >= 51 && code <= 57) ? 9 : 14);
+        int drop_len = (code >= 80 || mode == 3) ? 12 : 9;
+        uint32_t duration = (code >= 80 || mode == 3) ? 550 : 850;
+        uint32_t drop_color = (mode == 3) ? 0x90E0EF : 0x64D8FF;
+
+        rain_pts.reserve(drops_count);
+        fx_objs.reserve(drops_count + 2);
+
+        for (int i = 0; i < drops_count; i++) {
+            int x = 8 + ((i * 29) % 216);
+            int y0 = -20 - ((i * 19) % 80);
+            rain_pts.push_back({{{static_cast<lv_coord_t>(drop_len / 2), 0},
+                                 {0, static_cast<lv_coord_t>(drop_len)}}});
+
+            lv_obj_t* line = lv_line_create(fx_layer);
+            lv_line_set_points(line, rain_pts.back().data(), 2);
+            lv_obj_set_pos(line, x, y0);
+            lv_obj_set_style_line_width(line, 2, 0);
+            lv_obj_set_style_line_color(line, lv_color_hex(drop_color), 0);
+            lv_obj_set_style_line_opa(line, LV_OPA_70, 0);
+            lv_obj_set_style_line_rounded(line, true, 0);
+            lv_obj_remove_flag(line, LV_OBJ_FLAG_CLICKABLE);
+            fx_objs.push_back(line);
+
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, line);
+            lv_anim_set_values(&a, y0, 245);
+            lv_anim_set_duration(&a, duration + ((i % 4) * 110));
+            lv_anim_set_delay(&a, (i % 6) * 90);
+            lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+            lv_anim_set_exec_cb(&a, RainAnimYCb);
+            lv_anim_start(&a);
+        }
+
+        if (mode == 3) {
+            // Raio em zigue-zague para trovoada
+            bolt_pts.push_back({{{120, 42}, {108, 62}, {124, 62}, {110, 86}}});
+            lv_obj_t* bolt = lv_line_create(fx_layer);
+            lv_line_set_points(bolt, bolt_pts.back().data(), 4);
+            lv_obj_set_style_line_width(bolt, 3, 0);
+            lv_obj_set_style_line_color(bolt, lv_color_hex(0xFFE066), 0);
+            lv_obj_set_style_line_rounded(bolt, true, 0);
+            lv_obj_remove_flag(bolt, LV_OBJ_FLAG_CLICKABLE);
+            fx_objs.push_back(bolt);
+
+            lv_anim_t flash;
+            lv_anim_init(&flash);
+            lv_anim_set_var(&flash, bolt);
+            lv_anim_set_values(&flash, LV_OPA_TRANSP, LV_OPA_COVER);
+            lv_anim_set_duration(&flash, 220);
+            lv_anim_set_playback_duration(&flash, 260);
+            lv_anim_set_repeat_delay(&flash, 1400);
+            lv_anim_set_repeat_count(&flash, LV_ANIM_REPEAT_INFINITE);
+            lv_anim_set_exec_cb(&flash, BoltAnimOpaCb);
+            lv_anim_start(&flash);
+        }
+    } else if (mode == 1) {
+        // Nuvens suaves deslizando
+        for (int i = 0; i < 3; i++) {
+            int y = 44 + i * 58;
+            int x0 = -70 - i * 45;
+            lv_obj_t* cloud = lv_obj_create(fx_layer);
+            lv_obj_set_size(cloud, 64, 18);
+            lv_obj_set_pos(cloud, x0, y);
+            lv_obj_set_style_radius(cloud, 9, 0);
+            lv_obj_set_style_bg_color(cloud, lv_color_hex(0x90E0EF), 0);
+            lv_obj_set_style_bg_opa(cloud, LV_OPA_20, 0);
+            lv_obj_set_style_border_width(cloud, 0, 0);
+            lv_obj_remove_flag(cloud, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(cloud, LV_OBJ_FLAG_CLICKABLE);
+            fx_objs.push_back(cloud);
+
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, cloud);
+            lv_anim_set_values(&a, x0, 250);
+            lv_anim_set_duration(&a, 5200 + i * 1300);
+            lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+            lv_anim_set_exec_cb(&a, CloudAnimXCb);
+            lv_anim_start(&a);
+        }
+    } else if (mode == 4) {
+        // Geada / cristais frios caindo devagar
+        for (int i = 0; i < 12; i++) {
+            int x = 12 + ((i * 21) % 212);
+            int y0 = -16 - ((i * 17) % 70);
+            lv_obj_t* frost = lv_obj_create(fx_layer);
+            lv_obj_set_size(frost, 6, 6);
+            lv_obj_set_pos(frost, x, y0);
+            lv_obj_set_style_radius(frost, 2, 0);
+            lv_obj_set_style_bg_color(frost, lv_color_hex(0xE0F7FA), 0);
+            lv_obj_set_style_bg_opa(frost, LV_OPA_70, 0);
+            lv_obj_set_style_border_width(frost, 0, 0);
+            lv_obj_remove_flag(frost, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_remove_flag(frost, LV_OBJ_FLAG_CLICKABLE);
+            fx_objs.push_back(frost);
+
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, frost);
+            lv_anim_set_values(&a, y0, 245);
+            lv_anim_set_duration(&a, 2400 + ((i % 4) * 400));
+            lv_anim_set_delay(&a, (i % 5) * 180);
+            lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+            lv_anim_set_exec_cb(&a, RainAnimYCb);
+            lv_anim_start(&a);
+        }
+    }
+}
+// ------------------------------------------------------------------------------
+
+
+
 
 static void CloseOverlay() {
+    ClearWeatherEffects();
     if (poll_timer) {
         lv_timer_t* t = poll_timer;
         poll_timer = nullptr;
@@ -303,15 +500,19 @@ static void ShowOverlay(const Days& days, const std::string& city) {
     Days days_to_show = days;
     FillWeekdays(days_to_show);
 
+    WeatherVisualTheme theme = GetWeatherVisualTheme(days_to_show[0]);
+
     overlay = lv_obj_create(lv_layer_top());
     lv_obj_set_size(overlay, LV_PCT(100), LV_PCT(100));
     lv_obj_set_pos(overlay, 0, 0);
-    lv_obj_set_style_bg_color(overlay, lv_color_black(), 0);
+    lv_obj_set_style_bg_color(overlay, lv_color_hex(theme.bg_color), 0);
     lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(overlay, 0, 0);
     lv_obj_set_style_radius(overlay, 0, 0);
     lv_obj_set_style_pad_all(overlay, 0, 0);
     lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
+
+    BuildWeatherEffects(overlay, theme.effect_mode, days_to_show[0].code);
 
     const lv_font_t* font = lv_obj_get_style_text_font(lv_screen_active(), LV_PART_MAIN);
     const lv_font_t* clock_font = &lv_font_montserrat_14;
@@ -320,7 +521,7 @@ static void ShowOverlay(const Days& days, const std::string& city) {
     clock_label = lv_label_create(overlay);
     lv_label_set_text(clock_label, "--:--");
     lv_obj_set_style_text_font(clock_label, clock_font, 0);
-    lv_obj_set_style_text_color(clock_label, lv_color_hex(0x64D8FF), 0);
+    lv_obj_set_style_text_color(clock_label, lv_color_hex(theme.clock_color), 0);
     lv_obj_align(clock_label, LV_ALIGN_TOP_MID, 0, 2);
     UpdateClockLabel();
 
@@ -328,7 +529,7 @@ static void ShowOverlay(const Days& days, const std::string& city) {
     lv_obj_t* title = lv_label_create(overlay);
     lv_label_set_text(title, TruncateUtf8(city, kCityMaxChars).c_str());
     lv_obj_set_style_text_font(title, font, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(0xB0BEC5), 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(theme.city_color), 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 26);
 
     // 3 cartoes de dias
@@ -336,7 +537,8 @@ static void ShowOverlay(const Days& days, const std::string& city) {
         lv_obj_t* col = lv_obj_create(overlay);
         lv_obj_set_size(col, 72, 168);
         lv_obj_align(col, LV_ALIGN_LEFT_MID, 6 + i * 78, 26);
-        lv_obj_set_style_bg_color(col, lv_color_hex(0x202020), 0);
+        lv_obj_set_style_bg_color(col, lv_color_hex(theme.card_color), 0);
+        lv_obj_set_style_bg_opa(col, LV_OPA_80, 0);
         lv_obj_set_style_border_width(col, 0, 0);
         lv_obj_set_style_radius(col, 8, 0);
         lv_obj_set_style_pad_all(col, 2, 0);
@@ -345,7 +547,7 @@ static void ShowOverlay(const Days& days, const std::string& city) {
         lv_obj_t* nome = lv_label_create(col);
         lv_label_set_text(nome, days_to_show[i].name);
         lv_obj_set_style_text_font(nome, font, 0);
-        lv_obj_set_style_text_color(nome, lv_color_white(), 0);
+        lv_obj_set_style_text_color(nome, lv_color_hex(theme.text_color), 0);
         lv_obj_align(nome, LV_ALIGN_TOP_MID, 0, 2);
 
         ESP_LOGI(TAG, "Dia %d codigo=%d", i, days_to_show[i].code);
@@ -356,13 +558,13 @@ static void ShowOverlay(const Days& days, const std::string& city) {
                               days_to_show[i].tmax, days_to_show[i].tmin,
                               Condition(days_to_show[i].code));
         lv_obj_set_style_text_font(info, font, 0);
-        lv_obj_set_style_text_color(info, lv_color_white(), 0);
+        lv_obj_set_style_text_color(info, lv_color_hex(theme.text_color), 0);
         lv_obj_set_style_text_align(info, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_text_line_space(info, 1, 0);
         lv_obj_align(info, LV_ALIGN_BOTTOM_MID, 0, -2);
     }
 
-   lv_obj_remove_flag(overlay, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(overlay, LV_OBJ_FLAG_HIDDEN);
     shown_at = lv_tick_get();
     heard_speaking = false;
     not_speaking_since = 0;
