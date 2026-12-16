@@ -854,7 +854,7 @@ void Application::InitializeProtocol() {
 
                     // atualiza apenas a letra/trecho atual no lugar de "espectro"
                     if (strncmp(text->valuestring, "RADIO_LETRA|", 12) == 0) {
-                        RadioScreen_UpdateLyric(text->valuestring + 12);
+                        RadioScreen_UpdateTrack(text->valuestring + 12);
                         return;
                     }
 
