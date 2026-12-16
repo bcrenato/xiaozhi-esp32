@@ -10,7 +10,7 @@
 #include <memory>
 
 #define PREVIEW_IMAGE_DURATION_MS 5000
-
+class LvglTheme;
 class LcdDisplay : public LvglDisplay {
 protected:
     esp_lcd_panel_io_handle_t panel_io_ = nullptr;
