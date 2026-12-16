@@ -13,6 +13,7 @@
 #include "websocket_protocol.h"
 #include "display/weather_screen.h"
 #include "display/radio_screen.h"
+#include "display/lcd_display.h"
 
 #include <driver/gpio.h>
 #include <esp_log.h>
@@ -125,6 +126,28 @@ void Application::Initialize() {
     // It is logged because a server that accepts a bounded number of tools drops the rest
     // quietly: the only sign on this device was an alert at boot and a sad face, which is
     // easy to see and hard to connect to a tool list.
+    
+    mcp_server.AddTool(
+        "self.display.show_weather",
+        "Exibe um cartão de clima na tela do dispositivo com local, temperatura e condição.",
+        PropertyList({
+            Property("location", kPropertyTypeString, ""),
+            Property("temp", kPropertyTypeString, ""),
+            Property("condition", kPropertyTypeString, "")
+        }),
+        [](const PropertyList& properties) -> ReturnValue {
+            std::string location = properties["location"].value<std::string>();
+            std::string temp = properties["temp"].value<std::string>();
+            std::string condition = properties["condition"].value<std::string>();
+
+            auto display = Board::GetInstance().GetDisplay();
+            if (auto lcd = dynamic_cast<LcdDisplay*>(display)) {
+                lcd->ShowWeather(location.c_str(), temp.c_str(), condition.c_str());
+            }
+            return true;
+        }
+    );
+    
     mcp_server.LogToolInventory();
 
     // Set network event callback for UI updates and network state handling
