@@ -218,33 +218,33 @@ void Application::Initialize() {
 
     mcp_server.AddTool(
         "self.radio.play",
-        "Play an online radio station on the device and show the radio screen with station name and currently playing song title. Pass station or query.",
+        "Play an online radio station on the device and show the radio screen with station name and currently playing song title.",
         PropertyList({
             Property("station", kPropertyTypeString, "")
         }),
         [this](const PropertyList& properties) -> ReturnValue {
-            std::string station = properties["station"].value<std::string>();
-            if (station.empty()) {
-                station = "Rádio CBN";
+            std::string station = "Rádio CBN";
+            auto it = properties.find("station");
+            if (it != properties.end() && it->type() == kPropertyTypeString) {
+                std::string val = it->value<std::string>();
+                if (!val.empty()) {
+                    station = val;
+                }
             }
 
-            auto on_track = [this](const std::string& st_name, const std::string& track_name) {
-                Schedule([st_name, track_name]() {
-                    std::string payload = st_name + "|" + (track_name.empty() ? "Ao vivo" : track_name);
-                    RadioScreen_Show(payload.c_str());
-                });
-            };
-
-            bool ok = RadioPlayer::GetInstance().StartByNameOrQuery(station, on_track);
-            if (!ok) {
-                return false;
-            }
-
-            std::string initial_payload = RadioPlayer::GetInstance().CurrentStation() + "|" +
-                                          RadioPlayer::GetInstance().CurrentTrack();
-            Schedule([this, initial_payload]() {
+            Schedule([this, station]() {
                 HideStartupWakeWordHint();
+                std::string initial_payload = station + "|Ao vivo";
                 RadioScreen_Show(initial_payload.c_str());
+                RadioPlayer::GetInstance().StartByNameOrQuery(
+                    station,
+                    [this](const std::string& st_name, const std::string& track_name) {
+                        Schedule([st_name, track_name]() {
+                            std::string payload = st_name + "|" + (track_name.empty() ? "Ao vivo" : track_name);
+                            RadioScreen_Show(payload.c_str());
+                        });
+                    }
+                );
             });
             return true;
         }
