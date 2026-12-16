@@ -20,33 +20,31 @@ void RadioScreen::Hide() {
     }
     header_label_ = nullptr;
     station_label_ = nullptr;
-    lyric_label_ = nullptr;
+    track_label_ = nullptr;
     spectrum_container_ = nullptr;
 }
 
 lv_color_t RadioScreen::GetSegmentColor(int col_idx, int seg_idx) const {
-    // Colunas da esquerda/centro-esquerda (graves) sobem de verde -> amarelo -> vermelho
-    // Colunas do centro-direita/direita (médios/agudos) usam azul -> ciano -> verde/amarelo
     if (col_idx < 8) {
-        if (seg_idx >= 9) return lv_color_hex(0xFF3B30); // Vermelho pico
-        if (seg_idx >= 6) return lv_color_hex(0xFFCC00); // Amarelo
-        return lv_color_hex(0x28CD41);                    // Verde
+        if (seg_idx >= 9) return lv_color_hex(0xFF3B30);
+        if (seg_idx >= 6) return lv_color_hex(0xFFCC00);
+        return lv_color_hex(0x28CD41);
     } else if (col_idx < 15) {
-        if (seg_idx >= 7) return lv_color_hex(0x5AC8FA); // Ciano claro
-        return lv_color_hex(0x0A84FF);                    // Azul vibrante
+        if (seg_idx >= 7) return lv_color_hex(0x5AC8FA);
+        return lv_color_hex(0x0A84FF);
     } else {
-        if (seg_idx >= 8) return lv_color_hex(0xFFCC00); // Amarelo
-        if (seg_idx >= 5) return lv_color_hex(0x34C759); // Verde
-        return lv_color_hex(0x30B0C7);                    // Ciano-azulado
+        if (seg_idx >= 8) return lv_color_hex(0xFFCC00);
+        if (seg_idx >= 5) return lv_color_hex(0x34C759);
+        return lv_color_hex(0x30B0C7);
     }
 }
 
-void RadioScreen::Show(lv_obj_t* parent, const std::string& station_name, const std::string& now_playing_text) {
+void RadioScreen::Show(lv_obj_t* parent, const std::string& station_name, const std::string& now_playing_track) {
     if (!parent) return;
 
     if (container_) {
         UpdateStation(station_name);
-        UpdateTrackText(now_playing_text);
+        UpdateTrackText(now_playing_track);
         SetPlaying(true);
         return;
     }
@@ -67,27 +65,27 @@ void RadioScreen::Show(lv_obj_t* parent, const std::string& station_name, const 
     lv_obj_set_style_text_font(header_label_, &lv_font_montserrat_14, 0);
     lv_obj_align(header_label_, LV_ALIGN_TOP_MID, 0, 24);
 
-    // 2. Nome da Rádio em destaque (ex: "Rádio CBN")
+    // 2. Nome da rádio em destaque
     station_label_ = lv_label_create(container_);
     lv_label_set_text(station_label_, station_name.empty() ? "Rádio Online" : station_name.c_str());
     lv_obj_set_width(station_label_, 220);
     lv_label_set_long_mode(station_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(station_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(station_label_, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(station_label_, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_font(station_label_, &lv_font_montserrat_24, 0);
     lv_obj_align(station_label_, LV_ALIGN_TOP_MID, 0, 62);
 
-    // 3. Texto dinâmico no lugar de "espectro" (letra / música / programa atual)
-    lyric_label_ = lv_label_create(container_);
-    lv_label_set_text(lyric_label_, now_playing_text.empty() ? "Ao vivo" : now_playing_text.c_str());
-    lv_obj_set_width(lyric_label_, 216);
-    lv_label_set_long_mode(lyric_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_align(lyric_label_, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(lyric_label_, lv_color_hex(0xD0DAE2), 0);
-    lv_obj_set_style_text_font(lyric_label_, &lv_font_montserrat_18, 0);
-    lv_obj_align(lyric_label_, LV_ALIGN_TOP_MID, 0, 108);
+    // 3. Nome da música que está tocando no momento (no lugar de "espectro")
+    track_label_ = lv_label_create(container_);
+    lv_label_set_text(track_label_, now_playing_track.empty() ? "Ao vivo" : now_playing_track.c_str());
+    lv_obj_set_width(track_label_, 216);
+    lv_label_set_long_mode(track_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_align(track_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(track_label_, lv_color_hex(0xD0DAE2), 0);
+    lv_obj_set_style_text_font(track_label_, &lv_font_montserrat_16, 0);
+    lv_obj_align(track_label_, LV_ALIGN_TOP_MID, 0, 106);
 
-    // 4. Container do espectro na parte inferior
+    // 4. Analisador de espectro na base
     spectrum_container_ = lv_obj_create(container_);
     lv_obj_remove_style_all(spectrum_container_);
     lv_obj_set_size(spectrum_container_, 220, 84);
@@ -130,7 +128,6 @@ void RadioScreen::BuildSpectrum() {
             columns_[c].segments[s] = seg;
         }
 
-        // Ponto indicador de pico acima da barra
         lv_obj_t* dot = lv_obj_create(spectrum_container_);
         lv_obj_remove_style_all(dot);
         lv_obj_set_size(dot, 4, 4);
@@ -148,9 +145,9 @@ void RadioScreen::UpdateStation(const std::string& station_name) {
     }
 }
 
-void RadioScreen::UpdateTrackText(const std::string& now_playing_text) {
-    if (lyric_label_) {
-        lv_label_set_text(lyric_label_, now_playing_text.empty() ? "Ao vivo" : now_playing_text.c_str());
+void RadioScreen::UpdateTrackText(const std::string& now_playing_track) {
+    if (track_label_) {
+        lv_label_set_text(track_label_, now_playing_track.empty() ? "Ao vivo" : now_playing_track.c_str());
     }
 }
 
@@ -176,7 +173,6 @@ void RadioScreen::OnAnimTick() {
     for (int c = 0; c < kBarCount; ++c) {
         int target = 1;
         if (is_playing_) {
-            // Envelope de frequência: graves mais altos à esquerda, médios no centro, agudos à direita
             float envelope = (c < 7) ? 1.0f : ((c < 15) ? 0.72f : 0.82f);
             float wave = std::sin(phase_ * 0.35f + c * 0.65f) * 0.5f + 0.5f;
             int jitter = std::rand() % 4;
@@ -184,14 +180,12 @@ void RadioScreen::OnAnimTick() {
             if (target > kMaxSegments) target = kMaxSegments;
         }
 
-        // Suavização da queda da barra
         if (target >= columns_[c].current_level) {
             columns_[c].current_level = target;
         } else if (columns_[c].current_level > 1) {
             columns_[c].current_level--;
         }
 
-        // Atualiza o ponto de pico (peak hold)
         if (columns_[c].current_level >= columns_[c].peak_level) {
             columns_[c].peak_level = columns_[c].current_level;
             columns_[c].peak_hold_ticks = 6;
@@ -224,23 +218,27 @@ void RadioScreen_Show(const char* payload) {
 
     std::string raw(payload);
     std::string station = raw;
-    std::string lyric = "Ao vivo";
+    std::string track = "Ao vivo";
 
     size_t sep = raw.find('|');
     if (sep != std::string::npos) {
         station = raw.substr(0, sep);
         std::string tail = raw.substr(sep + 1);
         if (!tail.empty()) {
-            lyric = tail;
+            track = tail;
         }
     }
 
-    g_radio_screen.Show(lv_scr_act(), station, lyric);
+    g_radio_screen.Show(lv_scr_act(), station, track);
 }
 
-void RadioScreen_UpdateLyric(const char* lyric) {
-    if (!lyric) return;
-    g_radio_screen.UpdateTrackText(lyric);
+void RadioScreen_UpdateTrack(const char* track) {
+    if (!track) return;
+    g_radio_screen.UpdateTrackText(track);
+}
+
+void RadioScreen_SetPlaying(bool playing) {
+    g_radio_screen.SetPlaying(playing);
 }
 
 void RadioScreen_Close() {
