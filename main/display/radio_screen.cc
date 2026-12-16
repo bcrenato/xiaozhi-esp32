@@ -214,3 +214,35 @@ void RadioScreen::OnAnimTick() {
         lv_obj_set_y(columns_[c].peak_dot, peak_y);
     }
 }
+
+namespace {
+RadioScreen g_radio_screen;
+}  // namespace
+
+void RadioScreen_Show(const char* payload) {
+    if (!payload) return;
+
+    std::string raw(payload);
+    std::string station = raw;
+    std::string lyric = "Ao vivo";
+
+    size_t sep = raw.find('|');
+    if (sep != std::string::npos) {
+        station = raw.substr(0, sep);
+        std::string tail = raw.substr(sep + 1);
+        if (!tail.empty()) {
+            lyric = tail;
+        }
+    }
+
+    g_radio_screen.Show(lv_scr_act(), station, lyric);
+}
+
+void RadioScreen_UpdateLyric(const char* lyric) {
+    if (!lyric) return;
+    g_radio_screen.UpdateTrackText(lyric);
+}
+
+void RadioScreen_Close() {
+    g_radio_screen.Hide();
+}
