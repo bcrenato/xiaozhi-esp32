@@ -14,6 +14,8 @@
 #include "display/weather_screen.h"
 #include "display/radio_screen.h"
 #include "display/lcd_display.h"
+#include "display/weather_screen.h"
+#include <cctype>
 
 #include <driver/gpio.h>
 #include <esp_log.h>
@@ -65,6 +67,49 @@ Application::~Application() {
 }
 
 bool Application::SetDeviceState(DeviceState state) { return state_machine_.TransitionTo(state); }
+
+
+static int MapConditionToWeatherCode(const std::string& cond_raw, int& out_tmin, int& out_tmax, int temp_now) {
+    std::string c;
+    c.reserve(cond_raw.size());
+    for (unsigned char ch : cond_raw) {
+        c.push_back(static_cast<char>(std::tolower(ch)));
+    }
+
+    out_tmin = temp_now - 4;
+    out_tmax = temp_now + 2;
+
+    if (c.find("geada") != std::string::npos || c.find("neve") != std::string::npos ||
+        c.find("frio") != std::string::npos || c.find("gelo") != std::string::npos || temp_now <= 0) {
+        out_tmin = (temp_now > 0) ? 0 : temp_now;
+        return 71;  // geada / neve
+    }
+    if (c.find("trovoada") != std::string::npos || c.find("raio") != std::string::npos ||
+        c.find("tempestade") != std::string::npos) {
+        return 95;  // trovoada
+    }
+    if (c.find("pancada") != std::string::npos || c.find("forte") != std::string::npos) {
+        return 80;  // pancadas de chuva
+    }
+    if (c.find("garoa") != std::string::npos || c.find("chuvisco") != std::string::npos) {
+        return 53;  // garoa
+    }
+    if (c.find("chuva") != std::string::npos) {
+        return 61;  // chuva
+    }
+    if (c.find("neblina") != std::string::npos || c.find("nevoeiro") != std::string::npos) {
+        return 45;  // neblina
+    }
+    if (c.find("nublado") != std::string::npos || c.find("encoberto") != std::string::npos) {
+        return 3;   // nublado
+    }
+    if (c.find("parcial") != std::string::npos || c.find("nuvens") != std::string::npos) {
+        return 2;   // parcialmente nublado
+    }
+    return 0;       // sol / ceu limpo
+}
+
+
 
 void Application::Initialize() {
     auto& board = Board::GetInstance();
@@ -129,7 +174,7 @@ void Application::Initialize() {
     
     mcp_server.AddTool(
         "self.display.show_weather",
-        "Exibe um cartão de clima na tela do dispositivo com local, temperatura e condição.",
+        "Show a weather card on the device LCD display whenever answering about weather or temperature. Pass location, temp, and condition.",
         PropertyList({
             Property("location", kPropertyTypeString, ""),
             Property("temp", kPropertyTypeString, ""),
@@ -137,13 +182,36 @@ void Application::Initialize() {
         }),
         [](const PropertyList& properties) -> ReturnValue {
             std::string location = properties["location"].value<std::string>();
-            std::string temp = properties["temp"].value<std::string>();
+            std::string temp_str = properties["temp"].value<std::string>();
             std::string condition = properties["condition"].value<std::string>();
 
-            auto display = Board::GetInstance().GetDisplay();
-            if (display) {
-                static_cast<LcdDisplay*>(display)->ShowWeather(location.c_str(), temp.c_str(), condition.c_str());
+            if (location.empty()) {
+                location = "NILÓPOLIS";
             }
+
+            // Extrai o numero inteiro da temperatura (ex: "28°C" -> 28)
+            int temp_now = 26;
+            size_t pos = temp_str.find_first_of("-0123456789");
+            if (pos != std::string::npos) {
+                temp_now = std::atoi(temp_str.c_str() + pos);
+            }
+
+            int tmin = temp_now - 4;
+            int tmax = temp_now + 2;
+            int code = MapConditionToWeatherCode(condition, tmin, tmax, temp_now);
+            int rain_prob = (code >= 51) ? 80 : ((code >= 2) ? 30 : 10);
+
+            // Monta o payload no formato esperado por WeatherScreen_ShowFromServer:
+            // Cidade|Hoje,tmin,tmax,rain,code|Dia2,tmin,tmax,rain,code|Dia3,tmin,tmax,rain,code
+            char payload[160];
+            snprintf(payload, sizeof(payload),
+                     "%s|HOJE,%d,%d,%d,%d|AMANHA,%d,%d,%d,%d|DEPOIS,%d,%d,%d,%d",
+                     location.c_str(),
+                     tmin, tmax, rain_prob, code,
+                     tmin, tmax + 1, rain_prob, code,
+                     tmin - 1, tmax, rain_prob, code);
+
+            WeatherScreen_ShowFromServer(payload);
             return true;
         }
     );
