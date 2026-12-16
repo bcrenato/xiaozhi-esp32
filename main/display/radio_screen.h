@@ -44,3 +44,7 @@ private:
     static void AnimTimerCb(lv_timer_t* timer);
     void OnAnimTick();
 };
+
+void RadioScreen_Show(const char* payload);
+void RadioScreen_UpdateLyric(const char* lyric);
+void RadioScreen_Close();
