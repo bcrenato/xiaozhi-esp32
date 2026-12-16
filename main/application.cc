@@ -233,20 +233,11 @@ void Application::Initialize() {
                 HideStartupWakeWordHint();
                 std::string initial_payload = station + "|Ao vivo";
                 RadioScreen_Show(initial_payload.c_str());
-                RadioPlayer::GetInstance().StartByNameOrQuery(
-                    station,
-                    [this](const std::string& st_name, const std::string& track_name) {
-                        Schedule([st_name, track_name]() {
-                            std::string payload = st_name + "|" + (track_name.empty() ? "Ao vivo" : track_name);
-                            RadioScreen_Show(payload.c_str());
-                        });
-                    }
-                );
+                RadioPlayer::GetInstance().StartByNameOrQuery(station, nullptr);
             });
             return true;
         }
     );
-
     mcp_server.AddTool(
         "self.radio.stop",
         "Stop the online radio playback and close the radio screen.",
