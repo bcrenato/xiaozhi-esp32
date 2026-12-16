@@ -95,6 +95,19 @@ LcdDisplay::LcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_
         .skip_unhandled_events = false,
     };
     esp_timer_create(&preview_timer_args, &preview_timer_);
+
+    esp_timer_create_args_t weather_timer_args = {
+        .callback =
+            [](void* arg) {
+                LcdDisplay* display = static_cast<LcdDisplay*>(arg);
+                display->HideWeather();
+            },
+        .arg = this,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "weather_timer",
+        .skip_unhandled_events = false,
+    };
+    esp_timer_create(&weather_timer_args, &weather_timer_);
 }
 
 SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_handle_t panel,
@@ -322,6 +335,15 @@ MipiLcdDisplay::MipiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel
 }
 
 LcdDisplay::~LcdDisplay() {
+
+    if (weather_timer_ != nullptr) {
+        esp_timer_stop(weather_timer_);
+        esp_timer_delete(weather_timer_);
+    }
+    if (weather_card_ != nullptr) {
+        lv_obj_del(weather_card_);
+    }
+    
     SetPreviewImage(nullptr);
 
     // Clean up GIF controller
@@ -555,6 +577,8 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_font(emoji_label_, large_icon_font, 0);
     lv_obj_set_style_text_color(emoji_label_, lvgl_theme->text_color(), 0);
     lv_label_set_text(emoji_label_, MATERIAL_SYMBOLS_ROBOT_2);
+
+    CreateWeatherCard(screen, lvgl_theme);
 }
 #if CONFIG_IDF_TARGET_ESP32P4
 #define MAX_MESSAGES 40
@@ -1096,6 +1120,8 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_color(low_battery_label_, lv_color_white(), 0);
     lv_obj_center(low_battery_label_);
     lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
+
+    CreateWeatherCard(screen, lvgl_theme);
 }
 
 void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
@@ -1193,6 +1219,83 @@ void LcdDisplay::ClearChatMessages() {
     }
 }
 #endif
+
+void LcdDisplay::CreateWeatherCard(lv_obj_t* screen, LvglTheme* lvgl_theme) {
+    auto text_font = lvgl_theme->text_font()->font();
+
+    weather_card_ = lv_obj_create(screen);
+    lv_obj_set_size(weather_card_, LV_HOR_RES - lvgl_theme->spacing(8),
+                    LV_VER_RES - text_font->line_height * 3);
+    lv_obj_align(weather_card_, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_radius(weather_card_, 12, 0);
+    lv_obj_set_style_bg_color(weather_card_, lvgl_theme->assistant_bubble_color(), 0);
+    lv_obj_set_style_bg_opa(weather_card_, LV_OPA_90, 0);
+    lv_obj_set_style_border_width(weather_card_, 1, 0);
+    lv_obj_set_style_border_color(weather_card_, lvgl_theme->border_color(), 0);
+    lv_obj_set_style_pad_all(weather_card_, lvgl_theme->spacing(4), 0);
+    lv_obj_set_flex_flow(weather_card_, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(weather_card_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_SPACE_EVENLY);
+    lv_obj_set_scrollbar_mode(weather_card_, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_flag(weather_card_, LV_OBJ_FLAG_HIDDEN);
+
+    weather_city_label_ = lv_label_create(weather_card_);
+    lv_obj_set_width(weather_city_label_, lv_pct(100));
+    lv_label_set_long_mode(weather_city_label_, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_align(weather_city_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(weather_city_label_, lvgl_theme->text_color(), 0);
+    lv_label_set_text(weather_city_label_, "");
+
+    weather_temp_label_ = lv_label_create(weather_card_);
+    lv_obj_set_width(weather_temp_label_, lv_pct(100));
+    lv_obj_set_style_text_align(weather_temp_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(weather_temp_label_, lvgl_theme->text_color(), 0);
+    lv_label_set_text(weather_temp_label_, "");
+
+    weather_cond_label_ = lv_label_create(weather_card_);
+    lv_obj_set_width(weather_cond_label_, lv_pct(100));
+    lv_label_set_long_mode(weather_cond_label_, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(weather_cond_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(weather_cond_label_, lvgl_theme->text_color(), 0);
+    lv_label_set_text(weather_cond_label_, "");
+}
+
+void LcdDisplay::ShowWeather(const char* location, const char* temp, const char* condition) {
+    if (!setup_ui_called_ || weather_card_ == nullptr) {
+        return;
+    }
+    DisplayLockGuard lock(this);
+
+    if (weather_city_label_ != nullptr) {
+        lv_label_set_text(weather_city_label_, location != nullptr ? location : "");
+    }
+    if (weather_temp_label_ != nullptr) {
+        lv_label_set_text(weather_temp_label_, temp != nullptr ? temp : "");
+    }
+    if (weather_cond_label_ != nullptr) {
+        lv_label_set_text(weather_cond_label_, condition != nullptr ? condition : "");
+    }
+
+    lv_obj_remove_flag(weather_card_, LV_OBJ_FLAG_HIDDEN);
+
+    if (weather_timer_ != nullptr) {
+        esp_timer_stop(weather_timer_);
+        ESP_ERROR_CHECK(esp_timer_start_once(weather_timer_, 15000000ULL));
+    }
+}
+
+void LcdDisplay::HideWeather() {
+    if (weather_card_ == nullptr) {
+        return;
+    }
+    DisplayLockGuard lock(this);
+    if (weather_timer_ != nullptr) {
+        esp_timer_stop(weather_timer_);
+    }
+    lv_obj_add_flag(weather_card_, LV_OBJ_FLAG_HIDDEN);
+}
+
+
 
 bool LcdDisplay::SetEmotion(const char* emotion) {
     if (!setup_ui_called_) {
