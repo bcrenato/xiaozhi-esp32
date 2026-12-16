@@ -1227,7 +1227,7 @@ void LcdDisplay::CreateWeatherCard(lv_obj_t* screen, LvglTheme* lvgl_theme) {
     lv_obj_set_size(weather_card_, LV_HOR_RES - lvgl_theme->spacing(8),
                     LV_VER_RES - text_font->line_height * 3);
     lv_obj_align(weather_card_, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_radius(weather_card_, 12, 0);
+    lv_obj_set_style_radius(weather_card_, 12, LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_color(weather_card_, lvgl_theme->assistant_bubble_color(), 0);
     lv_obj_set_style_bg_opa(weather_card_, LV_OPA_90, 0);
     lv_obj_set_style_border_width(weather_card_, 1, 0);
