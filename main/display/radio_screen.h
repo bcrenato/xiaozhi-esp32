@@ -9,8 +9,8 @@ public:
     RadioScreen();
     ~RadioScreen();
 
-    void Show(lv_obj_t* parent, const std::string& station_name, const std::string& now_playing_text);
-    void UpdateTrackText(const std::string& now_playing_text);
+    void Show(lv_obj_t* parent, const std::string& station_name, const std::string& now_playing_track);
+    void UpdateTrackText(const std::string& now_playing_track);
     void UpdateStation(const std::string& station_name);
     void SetPlaying(bool playing);
     void Hide();
@@ -23,7 +23,7 @@ private:
     lv_obj_t* container_ = nullptr;
     lv_obj_t* header_label_ = nullptr;
     lv_obj_t* station_label_ = nullptr;
-    lv_obj_t* lyric_label_ = nullptr;
+    lv_obj_t* track_label_ = nullptr;
     lv_obj_t* spectrum_container_ = nullptr;
 
     struct SpectrumColumn {
@@ -46,5 +46,6 @@ private:
 };
 
 void RadioScreen_Show(const char* payload);
-void RadioScreen_UpdateLyric(const char* lyric);
+void RadioScreen_UpdateTrack(const char* track);
+void RadioScreen_SetPlaying(bool playing);
 void RadioScreen_Close();
