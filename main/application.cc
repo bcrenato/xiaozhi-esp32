@@ -224,12 +224,13 @@ void Application::Initialize() {
         }),
         [this](const PropertyList& properties) -> ReturnValue {
             std::string station = "Rádio CBN";
-            auto it = properties.find("station");
-            if (it != properties.end() && it->type() == kPropertyTypeString) {
-                std::string val = it->value<std::string>();
+            try {
+                std::string val = properties["station"].value<std::string>();
                 if (!val.empty()) {
                     station = val;
                 }
+            } catch (...) {
+                // Mantém "Rádio CBN" se o argumento não for string válida
             }
 
             Schedule([this, station]() {
