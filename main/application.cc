@@ -13,6 +13,7 @@
 #include "websocket_protocol.h"
 #include "display/weather_screen.h"
 #include "display/radio_screen.h"
+#include "radio_player.h"
 #include "display/lcd_display.h"
 #include <cctype>
 
@@ -214,6 +215,53 @@ void Application::Initialize() {
             return true;
         }
     );
+
+    mcp_server.AddTool(
+        "self.radio.play",
+        "Play an online radio station on the device and show the radio screen with station name and currently playing song title. Pass station or query.",
+        PropertyList({
+            Property("station", kPropertyTypeString, "")
+        }),
+        [this](const PropertyList& properties) -> ReturnValue {
+            std::string station = properties["station"].value<std::string>();
+            if (station.empty()) {
+                station = "Rádio CBN";
+            }
+
+            auto on_track = [this](const std::string& st_name, const std::string& track_name) {
+                Schedule([st_name, track_name]() {
+                    std::string payload = st_name + "|" + (track_name.empty() ? "Ao vivo" : track_name);
+                    RadioScreen_Show(payload.c_str());
+                });
+            };
+
+            bool ok = RadioPlayer::GetInstance().StartByNameOrQuery(station, on_track);
+            if (!ok) {
+                return false;
+            }
+
+            std::string initial_payload = RadioPlayer::GetInstance().CurrentStation() + "|" +
+                                          RadioPlayer::GetInstance().CurrentTrack();
+            Schedule([this, initial_payload]() {
+                HideStartupWakeWordHint();
+                RadioScreen_Show(initial_payload.c_str());
+            });
+            return true;
+        }
+    );
+
+    mcp_server.AddTool(
+        "self.radio.stop",
+        "Stop the online radio playback and close the radio screen.",
+        PropertyList(),
+        [this](const PropertyList&) -> ReturnValue {
+            RadioPlayer::GetInstance().Stop();
+            Schedule([]() {
+                RadioScreen_Close();
+            });
+            return true;
+        }
+    );
     
     mcp_server.LogToolInventory();
 
@@ -374,6 +422,7 @@ void Application::Run() {
         if (bits & MAIN_EVENT_WAKE_WORD_DETECTED) {
             HideStartupWakeWordHint();
             WeatherScreen_Close();
+            RadioPlayer::GetInstance().Stop();
             RadioScreen_Close();
             HandleWakeWordDetectedEvent();
         }
@@ -794,12 +843,8 @@ void Application::InitializeProtocol() {
                 auto text = cJSON_GetObjectItem(root, "text");
                 if (cJSON_IsString(text)) {
                     ESP_LOGI(TAG, "SENTENCE_START recebido: %s", text->valuestring);
-                    // marca enviada pelo plugin de radio: abre a tela "Tocando agora"
-                    if (strncmp(text->valuestring, "RADIO|", 6) == 0) {
-                        Schedule([this]() { HideStartupWakeWordHint(); });
-                        RadioScreen_Show(text->valuestring + 6);
-                        return;
-                    }
+                  
+                    
                     // dados de clima enviados pelo plugin: abre a tela de 3 dias
                     if (strncmp(text->valuestring, "CLIMA|", 6) == 0) {
                         Schedule([this]() { HideStartupWakeWordHint(); });
@@ -807,12 +852,6 @@ void Application::InitializeProtocol() {
                         return;
                     }
 
-                    // marca enviada pelo plugin de radio: abre a tela "Tocando agora"
-                    if (strncmp(text->valuestring, "RADIO|", 6) == 0) {
-                        Schedule([this]() { HideStartupWakeWordHint(); });
-                        RadioScreen_Show(text->valuestring + 6);
-                        return;
-                    }
                     // atualiza apenas a letra/trecho atual no lugar de "espectro"
                     if (strncmp(text->valuestring, "RADIO_LETRA|", 12) == 0) {
                         RadioScreen_UpdateLyric(text->valuestring + 12);
