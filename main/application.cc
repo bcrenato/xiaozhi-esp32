@@ -14,7 +14,6 @@
 #include "display/weather_screen.h"
 #include "display/radio_screen.h"
 #include "display/lcd_display.h"
-#include "display/weather_screen.h"
 #include <cctype>
 
 #include <driver/gpio.h>
@@ -324,6 +323,7 @@ void Application::Run() {
        if (bits & MAIN_EVENT_STATE_CHANGED) {
             if (GetDeviceState() != kDeviceStateIdle) {
                 WeatherScreen_Close();
+                RadioScreen_Close();
             }
             HandleStateChangedEvent();
         }
@@ -374,6 +374,7 @@ void Application::Run() {
         if (bits & MAIN_EVENT_WAKE_WORD_DETECTED) {
             HideStartupWakeWordHint();
             WeatherScreen_Close();
+            RadioScreen_Close();
             HandleWakeWordDetectedEvent();
         }
 
@@ -805,6 +806,20 @@ void Application::InitializeProtocol() {
                         WeatherScreen_ShowFromServer(text->valuestring + 6);
                         return;
                     }
+
+                    // marca enviada pelo plugin de radio: abre a tela "Tocando agora"
+                    if (strncmp(text->valuestring, "RADIO|", 6) == 0) {
+                        Schedule([this]() { HideStartupWakeWordHint(); });
+                        RadioScreen_Show(text->valuestring + 6);
+                        return;
+                    }
+                    // atualiza apenas a letra/trecho atual no lugar de "espectro"
+                    if (strncmp(text->valuestring, "RADIO_LETRA|", 12) == 0) {
+                        RadioScreen_UpdateLyric(text->valuestring + 12);
+                        return;
+                    }
+
+                    
                     std::vector<TextGlyph> glyphs;
                     uint8_t bpp = 0;
                     if (!TextGlyphPayload::Parse(root, glyphs, bpp)) {
