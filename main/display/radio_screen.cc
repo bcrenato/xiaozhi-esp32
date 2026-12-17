@@ -1,7 +1,7 @@
 #include "radio_screen.h"
 #include <cmath>
 #include <cstdlib>
-#include "../board.h"
+#include "board.h"
 #include "display.h"
 
 RadioScreen::RadioScreen() = default;
