@@ -1,6 +1,7 @@
 #include "weather_screen.h"
 
 #include <array>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -59,6 +60,7 @@ static Days s_last_days{{
     Day{"SAB", 19, 25, 70, 61},
 }};
 static std::string s_last_city = "NILÓPOLIS";
+static std::string s_idle_city;  // cidade fixa para a protecao de tela (se definida)
 static bool s_has_last_weather = true;
 static bool s_city_loaded = false;
 
@@ -70,12 +72,24 @@ static void EnsureCityLoaded() {
     if (!saved.empty()) {
         s_last_city = saved;
     }
+    // Carrega a cidade fixa da protecao de tela, se houver
+    std::string saved_idle = settings.GetString("idle_city", "");
+    if (!saved_idle.empty()) {
+        s_idle_city = saved_idle;
+    }
 }
 
 static void SaveCityToNvs(const std::string& city) {
     if (city.empty()) return;
     Settings settings("weather", true);
     settings.SetString("city", city);
+    s_city_loaded = true;
+}
+
+static void SaveIdleCityToNvs(const std::string& city) {
+    if (city.empty()) return;
+    Settings settings("weather", true);
+    settings.SetString("idle_city", city);
     s_city_loaded = true;
 }
 
@@ -591,9 +605,32 @@ static void ShowOverlay(const Days& days, const std::string& city) {
     }
 }
 
+// Converte texto de condicao para codigo Open-Meteo (aceita numeros ou palavras).
+static int ParseWeatherCode(const std::string& s) {
+    // Se ja eh um numero, usa diretamente
+    if (!s.empty() && std::isdigit(static_cast<unsigned char>(s[0]))) {
+        return std::atoi(s.c_str());
+    }
+    std::string c;
+    c.reserve(s.size());
+    for (unsigned char ch : s) c.push_back(static_cast<char>(std::tolower(ch)));
+    if (c.find("trovoada") != std::string::npos || c.find("raio") != std::string::npos ||
+        c.find("tempestade") != std::string::npos) return 95;
+    if (c.find("pancada") != std::string::npos || c.find("forte") != std::string::npos) return 80;
+    if (c.find("garoa") != std::string::npos || c.find("chuvisco") != std::string::npos) return 53;
+    if (c.find("chuva") != std::string::npos) return 61;
+    if (c.find("neblina") != std::string::npos || c.find("nevoeiro") != std::string::npos) return 45;
+    if (c.find("nublado") != std::string::npos || c.find("encoberto") != std::string::npos) return 3;
+    if (c.find("parcial") != std::string::npos || c.find("nuvens") != std::string::npos) return 2;
+    if (c.find("geada") != std::string::npos || c.find("neve") != std::string::npos ||
+        c.find("frio") != std::string::npos || c.find("gelo") != std::string::npos) return 71;
+    return 0; // sol / ceu limpo
+}
+
 // Formato enviado pelo servidor:
 //   Cidade|Hoje,22,31,20,63|Sex,23,33,10,53|Sab,21,28,60,81
 //   (nome do dia, minima, maxima, % de chuva, codigo de clima da Open-Meteo)
+// Aceita numeros ou palavras (ex: "chuva", "sol") nos campos rain e code.
 static bool Parse(const std::string& payload, std::string& city, Days& days) {
     std::vector<std::string> parts;
     size_t start = 0;
@@ -609,11 +646,29 @@ static bool Parse(const std::string& payload, std::string& city, Days& days) {
     if (parts.size() < 4) return false;
     city = parts[0];
     for (int i = 0; i < 3; i++) {
-        char name[12] = {0};
-        int tmin = 0, tmax = 0, rain = 0, code = 0;
-        if (sscanf(parts[i + 1].c_str(), "%11[^,],%d,%d,%d,%d", name, &tmin, &tmax, &rain, &code) != 5) {
-            return false;
+        // Split por virgula
+        std::vector<std::string> fields;
+        size_t fs = 0;
+        while (true) {
+            size_t fp = parts[i + 1].find(',', fs);
+            if (fp == std::string::npos) {
+                fields.push_back(parts[i + 1].substr(fs));
+                break;
+            }
+            fields.push_back(parts[i + 1].substr(fs, fp - fs));
+            fs = fp + 1;
         }
+        if (fields.size() < 5) return false;
+
+        char name[12] = {0};
+        snprintf(name, sizeof(name), "%s", fields[0].c_str());
+
+        int tmin = 0, tmax = 0, rain = 0, code = 0;
+        if (!fields[1].empty()) tmin = std::atoi(fields[1].c_str());
+        if (!fields[2].empty()) tmax = std::atoi(fields[2].c_str());
+        if (!fields[3].empty()) rain = std::atoi(fields[3].c_str());
+        code = ParseWeatherCode(fields[4]);
+
         snprintf(days[i].name, sizeof(days[i].name), "%s", name);
         days[i].tmin = tmin;
         days[i].tmax = tmax;
@@ -790,40 +845,45 @@ void WeatherScreen_ShowFromServer(const char* payload) {
 // Antigo gatilho por palavra-chave: desativado (agora o servidor decide e manda os dados).
 void WeatherScreen_MaybeShow(const char*) {}
 
+void WeatherScreen_SetIdleCity(const char* city) {
+    if (city && city[0] != '\0') {
+        s_idle_city = city;
+        SaveIdleCityToNvs(city);
+        ESP_LOGI(TAG, "Cidade da protecao de tela definida: %s", s_idle_city.c_str());
+    }
+}
+
 void WeatherScreen_ShowIdleSaver() {
     Application::GetInstance().Schedule([]() {
         if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
             return;
         }
         EnsureCityLoaded();
+
+        // Cidade da protecao de tela: usa s_idle_city se definida, senao s_last_city, senao NILÓPOLIS
+        std::string idle_city = s_idle_city;
+        if (idle_city.empty()) {
+            idle_city = s_last_city;
+        }
+        if (idle_city.empty()) {
+            idle_city = "NILÓPOLIS";
+        }
+
         if (s_has_last_weather) {
              s_idle_saver_mode = true;
-            ShowOverlay(s_last_days, s_last_city);
-           
-        
-            ESP_LOGI(TAG, "Protecao de tela exibindo clima de %s",
-                     s_last_city.c_str());
+            // Se a cidade do idle for diferente da ultima pesquisada, busca dados dela
+            if (s_idle_city.empty() || idle_city == s_last_city) {
+                ShowOverlay(s_last_days, s_last_city);
+                ESP_LOGI(TAG, "Protecao de tela exibindo clima de %s", s_last_city.c_str());
+            } else {
+                WeatherScreen_FetchAndShow(idle_city.c_str());
+                ESP_LOGI(TAG, "Protecao de tela buscando clima para cidade fixa: %s", idle_city.c_str());
+            }
             return;
         }
-        // Caso ainda não tenha recebido clima do servidor, mostra uma tela simples de repouso
-        auto display = Board::GetInstance().GetDisplay();
-        DisplayLockGuard lock(display);
-        CloseOverlay();
-        s_idle_saver_mode = true;
-
-        overlay = lv_obj_create(lv_layer_top());
-        lv_obj_set_size(overlay, LV_PCT(100), LV_PCT(100));
-        lv_obj_set_pos(overlay, 0, 0);
-        lv_obj_set_style_bg_color(overlay, lv_color_black(), 0);
-        lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(overlay, 0, 0);
-        lv_obj_set_style_pad_all(overlay, 0, 0);
-        lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
-
-        lv_obj_t* lbl = lv_label_create(overlay);
-        lv_label_set_text(lbl, "Aguardando clima...");
-        lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
-        lv_obj_center(lbl);
+        // Caso ainda não tenha recebido clima do servidor, busca direto na Open-Meteo
+        ESP_LOGI(TAG, "Protecao de tela sem cache: buscando clima direto na Open-Meteo para %s", idle_city.c_str());
+        WeatherScreen_FetchAndShow(idle_city.c_str());
     });
 }
 
