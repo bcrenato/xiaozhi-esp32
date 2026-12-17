@@ -7,7 +7,7 @@
 class RadioScreen {
 public:
     RadioScreen();
-    ~RadioScreen();
+    ~RadioScreen() = default;
 
     void Show(lv_obj_t* parent, const std::string& station_name, const std::string& now_playing_track);
     void UpdateTrackText(const std::string& now_playing_track);
@@ -27,11 +27,11 @@ private:
     lv_obj_t* spectrum_container_ = nullptr;
 
     struct SpectrumColumn {
-        lv_obj_t* segments[kMaxSegments];
-        lv_obj_t* peak_dot;
-        int current_level;
-        int peak_level;
-        int peak_hold_ticks;
+        lv_obj_t* segments[kMaxSegments] = {nullptr};
+        lv_obj_t* peak_dot = nullptr;
+        int current_level = 0;
+        int peak_level = 0;
+        int peak_hold_ticks = 0;
     };
 
     std::vector<SpectrumColumn> columns_;
