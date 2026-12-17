@@ -9,6 +9,7 @@
 #include <vector>
 #define MINIMP3_IMPLEMENTATION
 #include "minimp3.h"
+#include <memory>
 
 #define TAG "RadioPlayer"
 
