@@ -222,8 +222,19 @@ void Application::Initialize() {
         PropertyList({
             Property("station", kPropertyTypeString, "")
         }),
-        [](const PropertyList&) -> ReturnValue {
-            ESP_LOGI("Radio", "MCP self.radio.play acionado com sucesso");
+        [this](const PropertyList& properties) -> ReturnValue {
+            std::string station = "Rádio CBN";
+            std::string val = properties["station"].value<std::string>();
+            if (!val.empty()) {
+                station = val;
+            }
+
+            Schedule([this, station]() {
+                HideStartupWakeWordHint();
+                std::string initial_payload = station + "|Ao vivo";
+                RadioScreen_Show(initial_payload.c_str());
+                RadioPlayer::GetInstance().StartByNameOrQuery(station, nullptr);
+            });
             return true;
         }
     );
