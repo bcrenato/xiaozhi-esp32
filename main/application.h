@@ -158,6 +158,8 @@ private:
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
     int clock_ticks_ = 0;
+    std::string pending_radio_;  // Rádio aguardando o assistente terminar de falar
+    int radio_wait_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;
 
 
@@ -180,6 +182,10 @@ private:
     void StartNotification(std::string audio_url, std::vector<NotifySubtitle> subtitles);
     void StopNotification();
     void HandleNotificationFinished(uint32_t playback_id, bool success);
+
+    // Rádio online
+    void StartPendingRadio();
+    void StopRadio();
 
     // Activation task (runs in background)
     void ActivationTask();
