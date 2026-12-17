@@ -218,7 +218,8 @@ void Application::Initialize() {
 
     mcp_server.AddTool(
         "self.radio.play",
-        "Play an online radio station on the device and show the radio screen with station name and currently playing song title.",
+        "Play an online radio station on the device and show the radio screen. "
+        "Argument station: only the station name, plus the city if the user says it (e.g. 'CBN', 'Jovem Pan São Paulo').",
         PropertyList({
             Property("station", kPropertyTypeString, "")
         }),
@@ -231,9 +232,13 @@ void Application::Initialize() {
 
             Schedule([this, station]() {
                 HideStartupWakeWordHint();
-                std::string initial_payload = station + "|Ao vivo";
-                RadioScreen_Show(initial_payload.c_str());
-                RadioPlayer::GetInstance().StartByNameOrQuery(station, nullptr);
+                WeatherScreen_Close();
+                RadioPlayer::GetInstance().Stop();
+                // A tela abre já; o áudio começa depois que o assistente terminar de falar
+                pending_radio_ = station;
+                radio_wait_ticks_ = 0;
+                std::string payload = station + "|Buscando...";
+                RadioScreen_Show(payload.c_str());
             });
             return true;
         }
@@ -244,14 +249,11 @@ void Application::Initialize() {
         "Stop the online radio playback and close the radio screen.",
         PropertyList(),
         [this](const PropertyList&) -> ReturnValue {
-            RadioPlayer::GetInstance().Stop();
-            Schedule([]() {
-                RadioScreen_Close();
-            });
+            Schedule([this]() { StopRadio(); });
             return true;
         }
     );
-    
+
     mcp_server.LogToolInventory();
 
     // Set network event callback for UI updates and network state handling
@@ -410,8 +412,7 @@ void Application::Run() {
         if (bits & MAIN_EVENT_WAKE_WORD_DETECTED) {
             HideStartupWakeWordHint();
             WeatherScreen_Close();
-            RadioPlayer::GetInstance().Stop();
-            RadioScreen_Close();
+            StopRadio();
             HandleWakeWordDetectedEvent();
         }
 
@@ -432,6 +433,11 @@ void Application::Run() {
         }
 
         if (bits & MAIN_EVENT_CLOCK_TICK) {
+            // Reserva: inicia a rádio mesmo se o servidor não mandar "tts stop"
+            if (!pending_radio_.empty() && GetDeviceState() != kDeviceStateSpeaking &&
+                ++radio_wait_ticks_ >= 4) {
+                StartPendingRadio();
+            }
             static int idle_seconds = 0;
             clock_ticks_++;
             auto display = Board::GetInstance().GetDisplay();
@@ -439,7 +445,8 @@ void Application::Run() {
 
             if (GetDeviceState() == kDeviceStateIdle && last_error_message_.empty()) {
                 idle_seconds++;
-                if (idle_seconds == 20) {
+                if (idle_seconds == 20 && pending_radio_.empty() &&
+                    !RadioPlayer::GetInstance().IsRunning()) {
                     ESP_LOGI(TAG, "20s em repouso: ativando protecao de tela");
                     WeatherScreen_ShowIdleSaver();
                 }
@@ -756,7 +763,9 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnAudioChannelClosed([this, &board]() {
-        board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+        if (!RadioPlayer::GetInstance().IsRunning()) {
+            board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
+        }
         Schedule([this]() {
             auto display = Board::GetInstance().GetDisplay();
             display->SetChatMessage("system", "");
@@ -819,6 +828,10 @@ void Application::InitializeProtocol() {
                     ESP_LOGI(TAG, "TTS stop recebido (state=%d, mode=%d)",
                              static_cast<int>(GetDeviceState()),
                              static_cast<int>(listening_mode_));
+                    if (!pending_radio_.empty()) {
+                        StartPendingRadio();
+                        return;
+                    }
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
@@ -985,6 +998,7 @@ void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT
 void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
 
 void Application::HandleToggleChatEvent() {
+    StopRadio();
     auto state = GetDeviceState();
 
     if (state == kDeviceStateNotifying) {
@@ -1049,6 +1063,7 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
 }
 
 void Application::HandleStartListeningEvent() {
+    StopRadio();
     auto state = GetDeviceState();
 
     if (state == kDeviceStateNotifying) {
@@ -1440,6 +1455,34 @@ void Application::HandleNotificationFinished(uint32_t playback_id, bool success)
     ESP_LOGI(TAG, "Notification playback %lu %s", static_cast<unsigned long>(playback_id),
              success ? "completed" : "failed");
     StopNotification();
+}
+
+void Application::StartPendingRadio() {
+    std::string station = std::move(pending_radio_);
+    pending_radio_.clear();
+
+    // Encerra a conversa para o microfone não mandar o som da rádio ao servidor
+    if (protocol_ && protocol_->IsAudioChannelOpened()) {
+        protocol_->CloseAudioChannel();
+    }
+    SetDeviceState(kDeviceStateIdle);
+    audio_service_.ResetDecoder();
+    Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+
+    bool ok = RadioPlayer::GetInstance().StartByNameOrQuery(
+        station, [](const std::string& name, const std::string& title) {
+            RadioScreen_UpdateStation(name.c_str());
+            RadioScreen_UpdateTrack(title.c_str());
+        });
+    if (!ok) {
+        RadioScreen_UpdateTrack("Falha ao iniciar");
+    }
+}
+
+void Application::StopRadio() {
+    pending_radio_.clear();
+    RadioPlayer::GetInstance().Stop();
+    RadioScreen_Close();
 }
 
 void Application::Schedule(std::function<void()>&& callback) {
