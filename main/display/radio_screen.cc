@@ -198,17 +198,20 @@ void RadioScreen::OnAnimTick() {
         }
 
         for (int s = 0; s < kMaxSegments; ++s) {
+            lv_obj_t* seg = columns_[c].segments[s];
+            if (!seg) continue;
             if (s < columns_[c].current_level) {
-                lv_obj_clear_flag(columns_[c].segments[s], LV_OBJ_FLAG_HIDDEN);
+                lv_obj_clear_flag(seg, LV_OBJ_FLAG_HIDDEN);
             } else {
-                lv_obj_add_flag(columns_[c].segments[s], LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(seg, LV_OBJ_FLAG_HIDDEN);
             }
         }
 
-        int peak_y = base_y - (columns_[c].peak_level + 1) * (seg_height + seg_gap);
-        if (peak_y < 0) peak_y = 0;
-        lv_obj_set_y(columns_[c].peak_dot, peak_y);
-    }
+        if (columns_[c].peak_dot) {
+            int peak_y = base_y - (columns_[c].peak_level + 1) * (seg_height + seg_gap);
+            if (peak_y < 0) peak_y = 0;
+            lv_obj_set_y(columns_[c].peak_dot, peak_y);
+        }
 }
 
 namespace {
@@ -243,13 +246,25 @@ void RadioScreen_Show(const char* payload) {
 
 void RadioScreen_UpdateTrack(const char* track) {
     if (!track) return;
-    g_radio_screen.UpdateTrackText(track);
+    auto display = Board::GetInstance().GetDisplay();
+    if (display) {
+        DisplayLockGuard lock(display);
+        g_radio_screen.UpdateTrackText(track);
+    }
 }
 
 void RadioScreen_SetPlaying(bool playing) {
-    g_radio_screen.SetPlaying(playing);
+    auto display = Board::GetInstance().GetDisplay();
+    if (display) {
+        DisplayLockGuard lock(display);
+        g_radio_screen.SetPlaying(playing);
+    }
 }
 
 void RadioScreen_Close() {
-    g_radio_screen.Hide();
+    auto display = Board::GetInstance().GetDisplay();
+    if (display) {
+        DisplayLockGuard lock(display);
+        g_radio_screen.Hide();
+    }
 }
