@@ -46,6 +46,7 @@ static uint32_t shown_at = 0;
 static bool heard_speaking = false;
 static uint32_t not_speaking_since = 0;
 static bool s_idle_saver_mode = false;
+static std::string s_showing_city;  // cidade atualmente em tela (evita recriar igual)
 
 static lv_obj_t* fx_layer = nullptr;
 static std::vector<lv_obj_t*> fx_objs;
@@ -415,6 +416,7 @@ static void CloseOverlay() {
     } else {
         clock_label = nullptr;
     }
+    s_showing_city.clear();
 }
 
 static void UpdateClockLabel() {
@@ -489,6 +491,13 @@ static void PollCb(lv_timer_t* timer) {
 }
 
 static void ShowOverlay(const Days& days, const std::string& city) {
+    // Não recria o overlay se já estiver mostrando a mesma cidade (evita duplicação).
+    if (overlay && !lv_obj_has_flag(overlay, LV_OBJ_FLAG_HIDDEN) &&
+        s_showing_city == city) {
+        ESP_LOGI(TAG, "Clima já em tela para %s, ignorando duplicata", city.c_str());
+        return;
+    }
+
     auto display = Board::GetInstance().GetDisplay();
     DisplayLockGuard lock(display);
 
@@ -499,6 +508,7 @@ static void ShowOverlay(const Days& days, const std::string& city) {
 
     CloseOverlay();
     s_idle_saver_mode = false;
+    s_showing_city = city;
 
     ESP_LOGI(TAG, "ShowOverlay: criando tela de clima para %s", city.c_str());
 
