@@ -238,6 +238,7 @@ void Application::Initialize() {
             return true;
         }
     );
+
     mcp_server.AddTool(
         "self.radio.stop",
         "Stop the online radio playback and close the radio screen.",
