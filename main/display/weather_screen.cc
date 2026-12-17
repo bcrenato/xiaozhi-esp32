@@ -15,6 +15,11 @@
 #include "display.h"
 #include "settings.h"
 
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <esp_http_client.h>
+#include "cjson_utils.h"
+
 #define TAG "Weather"
 
 // ---- Ajustes ---------------------------------------------------------------
@@ -607,6 +612,152 @@ static bool Parse(const std::string& payload, std::string& city, Days& days) {
     }
     return true;
 }
+
+// ============================================================================
+// Consulta direta à API Open-Meteo (geocoding + forecast, sem chave de API)
+// ============================================================================
+
+static esp_err_t http_event_handler(esp_http_client_event_t* evt) {
+    auto* ctx = static_cast<std::string*>(evt->user_data);
+    if (evt->event_id == HTTP_EVENT_ON_DATA && ctx) {
+        ctx->append(static_cast<const char*>(evt->data), evt->data_len);
+    }
+    return ESP_OK;
+}
+
+static std::string HttpGet(const std::string& url) {
+    std::string result;
+    esp_http_client_config_t config = {};
+    config.url = url.c_str();
+    config.event_handler = http_event_handler;
+    config.user_data = &result;
+    config.timeout_ms = 10000;
+    config.buffer_size = 2048;
+
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    esp_err_t err = esp_http_client_perform(client);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "HTTP GET falhou (%s): %s", esp_err_to_name(err), url.c_str());
+    }
+    esp_http_client_cleanup(client);
+    return result;
+}
+
+// Tarefa em segundo plano: faz geocoding + forecast da Open-Meteo e agenda a exibição na task principal.
+static void WeatherFetchTask(void* param) {
+    std::string* city_ptr = static_cast<std::string*>(param);
+    std::string city = *city_ptr;
+    delete city_ptr;
+
+    // 1) Geocoding: nome da cidade -> latitude/longitude
+    std::string geo_url = "https://geocoding-api.open-meteo.com/v1/search?name=" + city +
+                          "&count=1&language=pt&format=json";
+    std::string geo_resp = HttpGet(geo_url);
+
+    double lat = 0.0, lon = 0.0;
+    cJSON* geo = cJSON_Parse(geo_resp.c_str());
+    if (geo) {
+        cJSON* results = cJSON_GetObjectItem(geo, "results");
+        if (cJSON_IsArray(results) && cJSON_GetArraySize(results) > 0) {
+            cJSON* first = cJSON_GetArrayItem(results, 0);
+            cJSON* lat_item = cJSON_GetObjectItem(first, "latitude");
+            cJSON* lon_item = cJSON_GetObjectItem(first, "longitude");
+            if (cJSON_IsNumber(lat_item)) lat = lat_item->valuedouble;
+            if (cJSON_IsNumber(lon_item)) lon = lon_item->valuedouble;
+        }
+        cJSON_Delete(geo);
+    }
+
+    // 2) Forecast: 3 dias de previsão
+    char forecast_url[256];
+    snprintf(forecast_url, sizeof(forecast_url),
+             "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+             "&daily=weathercode,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+             "&timezone=America/Sao_Paulo&forecast_days=3",
+             lat, lon);
+
+    std::string fc_resp = HttpGet(forecast_url);
+
+    Days days{};
+    static const char* kDefaultNames[3] = {"HOJE", "AMANHA", "DEPOIS"};
+    for (int i = 0; i < 3; i++) {
+        snprintf(days[i].name, sizeof(days[i].name), "%s", kDefaultNames[i]);
+        days[i].tmin = 18;
+        days[i].tmax = 26;
+        days[i].rain = 20;
+        days[i].code = 0;
+    }
+
+    cJSON* fc = cJSON_Parse(fc_resp.c_str());
+    if (fc) {
+        cJSON* daily = cJSON_GetObjectItem(fc, "daily");
+        if (daily) {
+            cJSON* codes = cJSON_GetObjectItem(daily, "weathercode");
+            cJSON* tmaxs = cJSON_GetObjectItem(daily, "temperature_2m_max");
+            cJSON* tmins = cJSON_GetObjectItem(daily, "temperature_2m_min");
+            cJSON* rains = cJSON_GetObjectItem(daily, "precipitation_probability_max");
+
+            int n = 3;
+            for (int i = 0; i < n; i++) {
+                if (codes && cJSON_IsArray(codes)) {
+                    cJSON* item = cJSON_GetArrayItem(codes, i);
+                    if (cJSON_IsNumber(item)) days[i].code = item->valueint;
+                }
+                if (tmaxs && cJSON_IsArray(tmaxs)) {
+                    cJSON* item = cJSON_GetArrayItem(tmaxs, i);
+                    if (cJSON_IsNumber(item)) days[i].tmax = item->valueint;
+                }
+                if (tmins && cJSON_IsArray(tmins)) {
+                    cJSON* item = cJSON_GetArrayItem(tmins, i);
+                    if (cJSON_IsNumber(item)) days[i].tmin = item->valueint;
+                }
+                if (rains && cJSON_IsArray(rains)) {
+                    cJSON* item = cJSON_GetArrayItem(rains, i);
+                    if (cJSON_IsNumber(item)) days[i].rain = item->valueint;
+                }
+            }
+        }
+        cJSON_Delete(fc);
+    }
+
+    // Salva e agenda a exibição na task principal (LVGL não é thread-safe)
+    s_last_city = city;
+    s_last_days = days;
+    s_has_last_weather = true;
+    SaveCityToNvs(city);
+
+    Application::GetInstance().Schedule([days, city]() {
+        ShowOverlay(days, city);
+        ESP_LOGI(TAG, "Clima aberto (Open-Meteo) para %s", city.c_str());
+    });
+
+    vTaskDelete(nullptr);
+}
+
+void WeatherScreen_FetchAndShow(const char* city) {
+    if (!city || city[0] == '\0') {
+        EnsureCityLoaded();
+        city = s_last_city.c_str();
+        if (city[0] == '\0') {
+            city = "NILÓPOLIS";
+        }
+    }
+    std::string* city_ptr = new std::string(city);
+    xTaskCreate(WeatherFetchTask, "weather_fetch", 4096 * 2, city_ptr, 5, nullptr);
+}
+
+void WeatherScreen_ShowCached() {
+    Application::GetInstance().Schedule([]() {
+        if (s_has_last_weather) {
+            ShowOverlay(s_last_days, s_last_city);
+            ESP_LOGI(TAG, "Clima (cache) aberto para %s", s_last_city.c_str());
+        } else {
+            WeatherScreen_FetchAndShow(nullptr);
+        }
+    });
+}
+
+// ============================================================================
 
 void WeatherScreen_ShowFromServer(const char* payload) {
     std::string p = payload ? payload : "";
