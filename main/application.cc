@@ -433,6 +433,13 @@ void Application::Run() {
         }
 
         if (bits & MAIN_EVENT_CLOCK_TICK) {
+            // Religa a palavra de ativação se a rádio parar sozinha
+            static bool radio_was_running = false;
+            bool radio_running = RadioPlayer::GetInstance().IsRunning();
+            if (radio_was_running && !radio_running && GetDeviceState() == kDeviceStateIdle) {
+                audio_service_.EnableWakeWordDetection(true);
+            }
+            radio_was_running = radio_running;
             // Reserva: inicia a rádio mesmo se o servidor não mandar "tts stop"
             if (!pending_radio_.empty() && GetDeviceState() != kDeviceStateSpeaking &&
                 ++radio_wait_ticks_ >= 4) {
@@ -1242,7 +1249,8 @@ void Application::HandleStateChangedEvent() {
                     "sleepy");  // Rosto dormindo enquanto aguarda a palavra de ativação
             }
             audio_service_.EnableVoiceProcessing(false);
-            audio_service_.EnableWakeWordDetection(true);
+            // Desligada durante a rádio: o processamento dela faz o áudio travar
+            audio_service_.EnableWakeWordDetection(!RadioPlayer::GetInstance().IsRunning());
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
