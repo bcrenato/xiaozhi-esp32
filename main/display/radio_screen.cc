@@ -4,7 +4,7 @@
 #include "board.h"
 #include "display.h"
 
-RadioScreen::RadioScreen() = default;
+RadioScreen::~RadioScreen() = default;
 
 RadioScreen::~RadioScreen() {
     Hide();
@@ -212,6 +212,7 @@ void RadioScreen::OnAnimTick() {
             if (peak_y < 0) peak_y = 0;
             lv_obj_set_y(columns_[c].peak_dot, peak_y);
         }
+    }
 }
 
 namespace {
@@ -220,9 +221,6 @@ RadioScreen g_radio_screen;
 
 void RadioScreen_Show(const char* payload) {
     if (!payload) return;
-
-    lv_obj_t* scr = lv_scr_act();
-    if (!scr) return;
 
     std::string raw(payload);
     std::string station = raw;
@@ -240,7 +238,10 @@ void RadioScreen_Show(const char* payload) {
     auto display = Board::GetInstance().GetDisplay();
     if (display) {
         DisplayLockGuard lock(display);
-        g_radio_screen.Show(scr, station, track);
+        lv_obj_t* scr = lv_scr_act();
+        if (scr) {
+            g_radio_screen.Show(scr, station, track);
+        }
     }
 }
 
