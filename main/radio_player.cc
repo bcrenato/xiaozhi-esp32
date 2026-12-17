@@ -86,10 +86,14 @@ bool RadioPlayer::StartUrl(const std::string& station_name, const std::string& u
 
 void RadioPlayer::Stop() {
     stop_requested_.store(true);
-    while (running_.load()) {
+    int waited_ms = 0;
+    while (running_.load() && waited_ms < 300) {
         vTaskDelay(pdMS_TO_TICKS(20));
+        waited_ms += 20;
     }
-    task_handle_ = nullptr;
+    if (!running_.load()) {
+        task_handle_ = nullptr;
+    }
 }
 
 std::string RadioPlayer::ParseStreamTitle(const std::string& meta_block) {
@@ -219,10 +223,12 @@ void RadioPlayer::RunStreamLoop() {
         }
 
         if (codec && !stop_requested_.load() && read_len > 0) {
-            std::vector<int16_t> pcm_data(read_len / sizeof(int16_t));
-            std::memcpy(pcm_data.data(), buf.data(), pcm_data.size() * sizeof(int16_t));
-            if (!pcm_data.empty()) {
-                codec->OutputData(pcm_data);
+            // Ainda sem decodificador MP3/AAC: nao enviar bytes comprimidos direto como PCM
+            static uint32_t last_log = 0;
+            uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
+            if (now - last_log > 2000) {
+                ESP_LOGI(TAG, "Recebidos %d bytes do stream (aguardando decoder MP3/AAC)", read_len);
+                last_log = now;
             }
         }
     }
