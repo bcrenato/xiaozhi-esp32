@@ -47,5 +47,6 @@ private:
 
 void RadioScreen_Show(const char* payload);
 void RadioScreen_UpdateTrack(const char* track);
+void RadioScreen_UpdateStation(const char* station);
 void RadioScreen_SetPlaying(bool playing);
 void RadioScreen_Close();
