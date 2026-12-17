@@ -1,8 +1,7 @@
 #pragma once
 
-#include <freertos/FreeRTOS.h>
-#include <freertos/task.h>
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <string>
 
@@ -16,24 +15,23 @@ public:
     bool StartUrl(const std::string& station_name, const std::string& url, TrackCallback on_track_update = nullptr);
     void Stop();
     bool IsRunning() const { return running_.load(); }
-    std::string CurrentStation() const;
-    std::string CurrentTrack() const;
 
 private:
+    // Cada task recebe sua própria cópia: não há disputa entre a rádio antiga e a nova
+    struct Session {
+        RadioPlayer* self;
+        uint32_t id;
+        std::string name;
+        std::string url;
+        TrackCallback on_track;
+    };
+
     RadioPlayer() = default;
-    ~RadioPlayer();
-
     static void StreamTask(void* arg);
-    void RunStreamLoop();
-    static std::string ParseStreamTitle(const std::string& meta_block);
-    static std::string ToLowerAscii(const std::string& s);
+    void RunStreamLoop(const Session& session);
+    bool Launch(const std::string& name, const std::string& url, TrackCallback on_track_update);
+    bool Active(const Session& s) const { return generation_.load() == s.id; }
 
-    TaskHandle_t task_handle_ = nullptr;
+    std::atomic<uint32_t> generation_{0};
     std::atomic<bool> running_{false};
-    std::atomic<bool> stop_requested_{false};
-
-    std::string station_name_;
-    std::string stream_url_;
-    std::string current_track_;
-    TrackCallback on_track_update_;
 };
