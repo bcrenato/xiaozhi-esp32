@@ -38,12 +38,11 @@ lv_color_t RadioScreen::GetSegmentColor(int col_idx, int seg_idx) const {
 }
 
 void RadioScreen::Show(lv_obj_t* parent, const std::string& station_name, const std::string& now_playing_track) {
-    if (!parent) return;
-
     if (container_) {
         UpdateStation(station_name);
         UpdateTrackText(now_playing_track);
         SetPlaying(true);
+        lv_obj_move_foreground(container_);
         return;
     }
 
@@ -91,6 +90,7 @@ void RadioScreen::Show(lv_obj_t* parent, const std::string& station_name, const 
     lv_obj_clear_flag(spectrum_container_, LV_OBJ_FLAG_SCROLLABLE);
 
     BuildSpectrum();
+    lv_obj_move_foreground(container_);
 
     is_playing_ = true;
     anim_timer_ = lv_timer_create(AnimTimerCb, 75, this);
