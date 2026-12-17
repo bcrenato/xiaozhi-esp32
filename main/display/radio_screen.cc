@@ -6,8 +6,6 @@
 
 RadioScreen::RadioScreen() = default;
 
-RadioScreen::~RadioScreen() = default;
-
 void RadioScreen::Hide() {
     if (anim_timer_) {
         lv_timer_del(anim_timer_);
