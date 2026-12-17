@@ -437,11 +437,11 @@ void Application::Run() {
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
 
-            if (GetDeviceState() == kDeviceStateIdle && last_error_message_.empty()) {
+            if (GetDeviceState() == kDeviceStateIdle && last_error_message_.empty() &&
+                !RadioPlayer::GetInstance().IsPlaying()) {
                 idle_seconds++;
                 if (idle_seconds == 20) {
                     ESP_LOGI(TAG, "20s em repouso: ativando protecao de tela");
-                    RadioScreen_Close();
                     WeatherScreen_ShowIdleSaver();
                 }
             } else {
