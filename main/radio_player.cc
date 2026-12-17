@@ -14,12 +14,11 @@
 #include <cstring>
 #include <memory>
 #include <vector>
-// O minimp3 usa ~16 KB de pilha; a task radio_stream reserva 32 KB para isso
-#pragma GCC diagnostic ignored "-Wframe-larger-than="
-#define MINIMP3_ONLY_MP3
-#define MINIMP3_NO_SIMD
-#define MINIMP3_IMPLEMENTATION
-#include "minimp3.h"
+#include <atomic>
+#include <esp_aac_dec.h>
+#include <esp_audio_simple_dec.h>
+#include <esp_heap_caps.h>
+#include <esp_mp3_dec.h>
 
 #define TAG "RadioPlayer"
 
@@ -30,6 +29,11 @@ struct Station {
     bool local;  // emissora do estado preferido
 };
 
+struct ConnInfo {
+    int metaint = 0;
+    bool aac = false;
+};
+
 constexpr const char* kPreferredState = "Rio de Janeiro";
 constexpr const char* kApiServers[] = {
     "https://de1.api.radio-browser.info",
@@ -38,8 +42,13 @@ constexpr const char* kApiServers[] = {
 };
 
 esp_err_t HttpEvent(esp_http_client_event_t* e) {
-    if (e->event_id == HTTP_EVENT_ON_HEADER && strcasecmp(e->header_key, "icy-metaint") == 0) {
-        *static_cast<int*>(e->user_data) = std::atoi(e->header_value);
+    if (e->event_id == HTTP_EVENT_ON_HEADER) {
+        auto* info = static_cast<ConnInfo*>(e->user_data);
+        if (strcasecmp(e->header_key, "icy-metaint") == 0) {
+            info->metaint = std::atoi(e->header_value);
+        } else if (strcasecmp(e->header_key, "content-type") == 0) {
+            info->aac = std::strstr(e->header_value, "aac") != nullptr;
+        }
     }
     return ESP_OK;
 }
@@ -78,7 +87,7 @@ std::string ParseStreamTitle(const std::string& meta) {
     return ToUtf8(meta.substr(start, end - start));
 }
 // Abre a URL seguindo redirecionamentos; open() não faz isso sozinho
-esp_http_client_handle_t Connect(const std::string& url, bool icy, int* metaint) {
+esp_http_client_handle_t Connect(const std::string& url, bool icy, ConnInfo* info) {
     esp_http_client_config_t cfg = {};
     cfg.url = url.c_str();
     cfg.timeout_ms = 8000;
@@ -86,7 +95,7 @@ esp_http_client_handle_t Connect(const std::string& url, bool icy, int* metaint)
     cfg.buffer_size_tx = 2048;
     cfg.crt_bundle_attach = esp_crt_bundle_attach;
     cfg.event_handler = HttpEvent;
-    cfg.user_data = metaint;
+    cfg.user_data = info;
     cfg.user_agent = "xiaozhi-radio/1.0";
 
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
@@ -94,7 +103,7 @@ esp_http_client_handle_t Connect(const std::string& url, bool icy, int* metaint)
     if (icy) esp_http_client_set_header(client, "Icy-MetaData", "1");
 
     for (int hop = 0; hop < 5; ++hop) {
-        *metaint = 0;
+        *info = ConnInfo{};
         if (esp_http_client_open(client, 0) != ESP_OK) break;
         esp_http_client_fetch_headers(client);
         int status = esp_http_client_get_status_code(client);
@@ -125,9 +134,9 @@ std::string UrlEncode(const std::string& s) {
 
 // Retorna false se o servidor não respondeu (para tentar o próximo)
 bool Query(const std::string& server, const std::string& name, std::vector<Station>& result) {
-    std::string url = server + "/json/stations/search?countrycode=BR&codec=MP3&hidebroken=true"
-                      "&order=clickcount&reverse=true&limit=8&name=" + UrlEncode(name);
-    int unused = 0;
+    std::string url = server + "/json/stations/search?countrycode=BR&hidebroken=true"
+                      "&order=clickcount&reverse=true&limit=15&name=" + UrlEncode(name);
+    ConnInfo unused;
     esp_http_client_handle_t client = Connect(url, false, &unused);
     if (!client) return false;
 
@@ -153,6 +162,10 @@ bool Query(const std::string& server, const std::string& name, std::vector<Stati
         cJSON* hls = cJSON_GetObjectItem(item, "hls");
         if (!cJSON_IsString(n) || !cJSON_IsString(u) || u->valuestring[0] == '\0') continue;
         if (cJSON_IsNumber(hls) && hls->valueint != 0) continue;
+        cJSON* codec = cJSON_GetObjectItem(item, "codec");
+        if (!cJSON_IsString(codec)) continue;
+        std::string c = codec->valuestring;
+        if (c != "MP3" && c != "AAC" && c != "AAC+") continue;
         bool local = cJSON_IsString(st) && std::string(st->valuestring).find(kPreferredState) != std::string::npos;
         result.push_back({n->valuestring, u->valuestring, local});
     }
@@ -181,6 +194,141 @@ std::vector<Station> Search(std::string name) {
     std::stable_partition(result.begin(), result.end(), [](const Station& s) { return s.local; });
     return result;
 }
+// Reserva de áudio entre a rede (quem escreve) e o decodificador (quem lê)
+struct Ring {
+    uint8_t* data = nullptr;
+    size_t size = 0;
+    std::atomic<size_t> head{0}, tail{0};
+    std::atomic<bool> eof{false}, done{false};
+    std::atomic<uint32_t>* generation = nullptr;
+    uint32_t id = 0;
+    bool aac = false;
+
+    ~Ring() { heap_caps_free(data); }
+    bool Active() const { return generation->load() == id; }
+    size_t Used() const { return head.load() - tail.load(); }
+
+    void Write(const uint8_t* src, size_t len) {
+        while (len > 0 && Active() && !done) {
+            size_t pos = head.load() % size;
+            size_t n = std::min({len, size - Used(), size - pos});
+            if (n == 0) {
+                vTaskDelay(pdMS_TO_TICKS(20));
+                continue;
+            }
+            std::memcpy(data + pos, src, n);
+            head += n;
+            src += n;
+            len -= n;
+        }
+    }
+
+    size_t Read(uint8_t* dst, size_t len) {
+        size_t pos = tail.load() % size;
+        size_t n = std::min({len, Used(), size - pos});
+        std::memcpy(dst, data + pos, n);
+        tail += n;
+        return n;
+    }
+};
+
+void Play(Ring& ring) {
+    auto codec = Board::GetInstance().GetAudioCodec();
+    esp_mp3_dec_register();
+    esp_aac_dec_register();
+
+    esp_aac_dec_cfg_t aac_cfg = ESP_AAC_DEC_CONFIG_DEFAULT();
+    aac_cfg.aac_plus_enable = true;
+    esp_audio_simple_dec_cfg_t cfg = {};
+    cfg.dec_type = ring.aac ? ESP_AUDIO_SIMPLE_DEC_TYPE_AAC : ESP_AUDIO_SIMPLE_DEC_TYPE_MP3;
+    if (ring.aac) {
+        cfg.dec_cfg = &aac_cfg;
+        cfg.cfg_size = sizeof(aac_cfg);
+    }
+    esp_audio_simple_dec_handle_t dec = nullptr;
+    if (!codec || esp_audio_simple_dec_open(&cfg, &dec) != ESP_AUDIO_ERR_OK) {
+        ESP_LOGE(TAG, "Falha ao abrir o decodificador");
+        return;
+    }
+
+    std::vector<uint8_t> in(2048), pcm(8192);
+    std::vector<int16_t> mono, out;
+    float pos = 0.0f;
+    int16_t prev = 0;
+    bool buffering = true;
+
+    while (ring.Active()) {
+        // Junta uma reserva antes de tocar (e de novo se ela acabar)
+        if (buffering && (ring.Used() >= 48 * 1024 || ring.Used() >= ring.size / 2 || ring.eof)) {
+            buffering = false;
+        }
+        size_t len = buffering ? 0 : ring.Read(in.data(), in.size());
+        if (len == 0) {
+            if (ring.eof && ring.Used() == 0) break;
+            if (!buffering) ESP_LOGW(TAG, "Buffer vazio, recarregando");
+            buffering = true;
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+
+        esp_audio_simple_dec_raw_t raw = {};
+        raw.buffer = in.data();
+        raw.len = len;
+        while (raw.len > 0 && ring.Active()) {
+            esp_audio_simple_dec_out_t frame = {};
+            frame.buffer = pcm.data();
+            frame.len = pcm.size();
+            esp_audio_err_t ret = esp_audio_simple_dec_process(dec, &raw, &frame);
+            if (ret == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH) {
+                pcm.resize(frame.needed_size);
+                continue;
+            }
+            if (ret != ESP_AUDIO_ERR_OK) break;
+            raw.buffer += raw.consumed;
+            raw.len -= raw.consumed;
+            if (frame.decoded_size == 0) {
+                if (raw.consumed == 0) break;
+                continue;
+            }
+
+            esp_audio_simple_dec_info_t info = {};
+            esp_audio_simple_dec_get_info(dec, &info);
+            if (info.channel == 0 || info.bits_per_sample != 16) continue;
+            const int16_t* src = reinterpret_cast<const int16_t*>(frame.buffer);
+            int samples = frame.decoded_size / (2 * info.channel);
+            if (samples == 0) continue;
+            mono.resize(samples);
+            for (int i = 0; i < samples; ++i) {
+                mono[i] = info.channel == 2 ? (src[i * 2] + src[i * 2 + 1]) / 2 : src[i];
+            }
+
+            // Reamostra para a taxa do codec
+            const float step = static_cast<float>(info.sample_rate) / codec->output_sample_rate();
+            const int ch = std::max(1, codec->output_channels());
+            out.clear();
+            while (pos < samples) {
+                int i = static_cast<int>(pos);
+                int a = i == 0 ? prev : mono[i - 1];
+                int16_t v = a + static_cast<int>((mono[i] - a) * (pos - i));
+                out.insert(out.end(), ch, v);
+                pos += step;
+            }
+            pos -= samples;
+            prev = mono[samples - 1];
+
+            if (!codec->output_enabled()) codec->EnableOutput(true);
+            if (ring.Active() && !out.empty()) codec->OutputData(out);
+        }
+    }
+    esp_audio_simple_dec_close(dec);
+}
+
+void PlayTask(void* arg) {
+    auto* ring = static_cast<Ring*>(arg);
+    Play(*ring);
+    ring->done = true;  // depois disto o ring pode ser destruído
+    vTaskDelete(nullptr);
+}
 }  // namespace
 
 RadioPlayer& RadioPlayer::GetInstance() {
@@ -200,8 +348,7 @@ bool RadioPlayer::StartUrl(const std::string& station_name, const std::string& u
 bool RadioPlayer::Launch(const std::string& name, const std::string& url, TrackCallback on_track_update) {
     auto* session = new Session{this, ++generation_, name, url, on_track_update};
     running_ = true;
-    // O minimp3 usa cerca de 16 KB de pilha só para decodificar um quadro
-    if (xTaskCreate(StreamTask, "radio_stream", 32 * 1024, session, 4, nullptr) != pdPASS) {
+    if (xTaskCreate(StreamTask, "radio_stream", 10 * 1024, session, 4, nullptr) != pdPASS) {
         ESP_LOGE(TAG, "Sem memória para criar a task radio_stream");
         delete session;
         running_ = false;
@@ -225,9 +372,6 @@ void RadioPlayer::StreamTask(void* arg) {
 }
 
 void RadioPlayer::RunStreamLoop(const Session& session) {
-    auto codec = Board::GetInstance().GetAudioCodec();
-    if (!codec) return;
-
     std::vector<Station> stations;
     if (session.url.empty()) {
         stations = Search(session.name);
@@ -236,14 +380,16 @@ void RadioPlayer::RunStreamLoop(const Session& session) {
     }
 
     // Tenta as emissoras encontradas até uma responder
-    int metaint = 0;
+    ConnInfo info;
+    std::string url;
     esp_http_client_handle_t client = nullptr;
     std::string station_name = session.name;
     for (const auto& s : stations) {
         if (!Active(session)) break;
-        client = Connect(s.url, true, &metaint);
+        client = Connect(s.url, true, &info);
         if (client) {
             station_name = s.name;
+            url = s.url;
             break;
         }
     }
@@ -255,34 +401,54 @@ void RadioPlayer::RunStreamLoop(const Session& session) {
     }
     if (Active(session) && session.on_track) session.on_track(station_name, "Ao vivo");
 
-    auto mp3d = std::make_unique<mp3dec_t>();
-    mp3dec_init(mp3d.get());
-    mp3dec_frame_info_t info = {};
-    std::vector<uint8_t> chunk(1024), mp3;
-    mp3.reserve(16384);
-    std::vector<int16_t> pcm(MINIMP3_MAX_SAMPLES_PER_FRAME), mono, out;
-    std::string meta;
-    int audio_left = metaint, meta_len = -1, errors = 0;
-    float pos = 0.0f;
-    int16_t prev = 0;
+    auto ring = std::make_unique<Ring>();
+    ring->size = 256 * 1024;
+    ring->data = static_cast<uint8_t*>(heap_caps_malloc(ring->size, MALLOC_CAP_SPIRAM));
+    if (!ring->data) {  // placa sem PSRAM
+        ring->size = 32 * 1024;
+        ring->data = static_cast<uint8_t*>(heap_caps_malloc(ring->size, MALLOC_CAP_8BIT));
+    }
+    ring->generation = &generation_;
+    ring->id = session.id;
+    ring->aac = info.aac;
+    if (!ring->data || xTaskCreate(PlayTask, "radio_play", 12 * 1024, ring.get(), 5, nullptr) != pdPASS) {
+        ESP_LOGE(TAG, "Sem memória para tocar a rádio");
+        esp_http_client_cleanup(client);
+        return;
+    }
 
-    while (Active(session)) {
-        int r = esp_http_client_read(client, reinterpret_cast<char*>(chunk.data()), chunk.size());
+    std::vector<uint8_t> chunk(2048);
+    std::string meta;
+    int audio_left = info.metaint, meta_len = -1, errors = 0, reconnects = 0;
+
+    while (Active(session) && !ring->done) {
+        int r = client ? esp_http_client_read(client, reinterpret_cast<char*>(chunk.data()), chunk.size()) : -1;
         if (r <= 0) {
-            if (++errors > 3) {
-                ESP_LOGW(TAG, "Stream parou de enviar dados");
-                break;
+            if (client && ++errors <= 3) {
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
             }
-            vTaskDelay(pdMS_TO_TICKS(50));
+            // Reconecta enquanto o buffer continua tocando
+            if (client) esp_http_client_cleanup(client);
+            client = nullptr;
+            if (++reconnects > 5) break;
+            ESP_LOGW(TAG, "Reconectando (%d)", reconnects);
+            vTaskDelay(pdMS_TO_TICKS(500));
+            client = Connect(url, true, &info);
+            audio_left = info.metaint;
+            meta_len = -1;
+            errors = 0;
             continue;
         }
         errors = 0;
+        reconnects = 0;
 
         // Separa o áudio dos metadados ICY (nome da música)
+        const int metaint = info.metaint;
         for (int i = 0; i < r;) {
             if (metaint <= 0 || audio_left > 0) {
                 int n = metaint <= 0 ? r - i : std::min(r - i, audio_left);
-                mp3.insert(mp3.end(), chunk.begin() + i, chunk.begin() + i + n);
+                ring->Write(chunk.data() + i, n);
                 audio_left -= n;
                 i += n;
                 continue;
@@ -302,43 +468,9 @@ void RadioPlayer::RunStreamLoop(const Session& session) {
                 audio_left = metaint;
             }
         }
-
-        // Só decodifica com folga no buffer, para não perder a sincronia
-        size_t used = 0;
-        while (Active(session) && mp3.size() - used >= 4096) {
-            int samples = mp3dec_decode_frame(mp3d.get(), mp3.data() + used, mp3.size() - used,
-                                              pcm.data(), &info);
-            if (info.frame_bytes <= 0) break;
-            used += info.frame_bytes;
-            if (samples <= 0) continue;
-
-            mono.resize(samples);
-            for (int i = 0; i < samples; ++i) {
-                mono[i] = info.channels == 2 ? (pcm[i * 2] + pcm[i * 2 + 1]) / 2 : pcm[i];
-            }
-
-            // Reamostra de 44,1/48 kHz para a taxa do codec (normalmente 16 ou 24 kHz)
-            const float step = static_cast<float>(info.hz) / codec->output_sample_rate();
-            const int ch = std::max(1, codec->output_channels());
-            out.clear();
-            while (pos < samples) {
-                int i = static_cast<int>(pos);
-                int a = i == 0 ? prev : mono[i - 1];
-                int16_t v = a + static_cast<int>((mono[i] - a) * (pos - i));
-                out.insert(out.end(), ch, v);
-                pos += step;
-            }
-            pos -= samples;
-            prev = mono[samples - 1];
-
-            // O AudioService desliga a saída após um tempo sem TTS
-            if (!codec->output_enabled()) codec->EnableOutput(true);
-            if (Active(session) && !out.empty()) codec->OutputData(out);
-        }
-        mp3.erase(mp3.begin(), mp3.begin() + used);
-        if (mp3.size() > 16384) mp3.clear();
     }
 
-    esp_http_client_close(client);
-    esp_http_client_cleanup(client);
+    ring->eof = true;
+    while (!ring->done) vTaskDelay(pdMS_TO_TICKS(20));
+    if (client) esp_http_client_cleanup(client);
 }
