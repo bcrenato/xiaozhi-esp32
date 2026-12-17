@@ -7,6 +7,8 @@
 #include <cctype>
 #include <cstring>
 #include <vector>
+#define MINIMP3_IMPLEMENTATION
+#include "minimp3.h"
 
 #define TAG "RadioPlayer"
 
