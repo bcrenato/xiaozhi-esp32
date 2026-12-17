@@ -360,7 +360,6 @@ void Application::Run() {
        if (bits & MAIN_EVENT_STATE_CHANGED) {
             if (GetDeviceState() != kDeviceStateIdle) {
                 WeatherScreen_Close();
-                RadioScreen_Close();
             }
             HandleStateChangedEvent();
         }
