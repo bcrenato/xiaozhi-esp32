@@ -161,14 +161,12 @@ void RadioPlayer::RunStreamLoop() {
     mp3_buf.reserve(16384);
 
     std::vector<int16_t> pcm_out(MINIMP3_MAX_SAMPLES_PER_FRAME);
-    std::vector<int16_t> mono_out(MINIMP3_MAX_SAMPLES_PER_FRAME);
+    std::vector<int16_t> out_vec;
+    out_vec.reserve(MINIMP3_MAX_SAMPLES_PER_FRAME);
     uint8_t read_chunk[1024];
     mp3dec_frame_info_t info = {};
 
     auto codec = Board::GetInstance().GetAudioCodec();
-    if (codec) {
-        codec->SetOutputEnable(true);
-    }
 
     while (running_ && !stop_requested_) {
         int r = esp_http_client_read(client, reinterpret_cast<char*>(read_chunk), sizeof(read_chunk));
@@ -196,22 +194,24 @@ void RadioPlayer::RunStreamLoop() {
                     if (out_ch <= 0) out_ch = 1;
 
                     if (info.channels == out_ch) {
-                        codec->OutputData(pcm_out.data(), samples * out_ch);
+                        out_vec.assign(pcm_out.begin(), pcm_out.begin() + (samples * out_ch));
                     } else if (info.channels == 2 && out_ch == 1) {
+                        out_vec.resize(samples);
                         for (int i = 0; i < samples; ++i) {
                             int32_t mix = (int32_t)pcm_out[i * 2] + (int32_t)pcm_out[i * 2 + 1];
-                            mono_out[i] = (int16_t)(mix / 2);
+                            out_vec[i] = static_cast<int16_t>(mix / 2);
                         }
-                        codec->OutputData(mono_out.data(), samples);
                     } else if (info.channels == 1 && out_ch == 2) {
+                        out_vec.resize(samples * 2);
                         for (int i = 0; i < samples; ++i) {
-                            mono_out[i * 2] = pcm_out[i];
-                            mono_out[i * 2 + 1] = pcm_out[i];
+                            out_vec[i * 2] = pcm_out[i];
+                            out_vec[i * 2 + 1] = pcm_out[i];
                         }
-                        codec->OutputData(mono_out.data(), samples * 2);
                     } else {
-                        codec->OutputData(pcm_out.data(), samples * info.channels);
+                        out_vec.assign(pcm_out.begin(), pcm_out.begin() + (samples * info.channels));
                     }
+
+                    codec->OutputData(out_vec);
                 }
             }
 
