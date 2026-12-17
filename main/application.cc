@@ -121,6 +121,10 @@ void Application::Initialize() {
     // Print board name/version info
     display->SetChatMessage("system", SystemInfo::GetUserAgent().c_str());
 
+    // Cidade fixa para a protecao de tela (idle saver)
+    // Altere aqui para a cidade do seu prompt (ex: "Nova Iguaçu", "Nilópolis", etc.)
+    WeatherScreen_SetIdleCity("Nilópolis");
+
     // Setup the audio service
     auto codec = board.GetAudioCodec();
     audio_service_.Initialize(codec);
