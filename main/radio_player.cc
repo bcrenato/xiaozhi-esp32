@@ -139,105 +139,94 @@ void RadioPlayer::RunStreamLoop() {
 
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (!client) {
-        ESP_LOGE(TAG, "Falha ao iniciar cliente HTTP");
+        ESP_LOGE(TAG, "Falha ao inicializar esp_http_client");
+        running_ = false;
         return;
     }
 
-    // Solicita metadados ICY (nome da música atual) se a emissora suportar
-    esp_http_client_set_header(client, "Icy-MetaData", "1");
-    esp_http_client_set_header(client, "User-Agent", "Xiaozhi-ESP32-Radio/1.0");
-
-    if (esp_http_client_open(client, 0) != ESP_OK) {
-        ESP_LOGE(TAG, "Falha ao conectar em %s", stream_url_.c_str());
+    esp_err_t err = esp_http_client_open(client, 0);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Falha ao conectar em %s: %s", stream_url_.c_str(), esp_err_to_name(err));
         esp_http_client_cleanup(client);
+        running_ = false;
         return;
     }
 
-    int content_length = esp_http_client_fetch_headers(client);
-    (void)content_length;
+    esp_http_client_fetch_headers(client);
 
-    int metaint = 0;
-    char* meta_val = nullptr;
-    if (esp_http_client_get_header(client, "icy-metaint", &meta_val) == ESP_OK && meta_val) {
-        metaint = std::atoi(meta_val);
-    }
+    mp3dec_t mp3d;
+    mp3dec_init(&mp3d);
+
+    std::vector<uint8_t> mp3_buf;
+    mp3_buf.reserve(16384);
+
+    std::vector<int16_t> pcm_out(MINIMP3_MAX_SAMPLES_PER_FRAME);
+    std::vector<int16_t> mono_out(MINIMP3_MAX_SAMPLES_PER_FRAME);
+    uint8_t read_chunk[1024];
+    mp3dec_frame_info_t info = {};
 
     auto codec = Board::GetInstance().GetAudioCodec();
     if (codec) {
-        codec->EnableOutput(true);
+        codec->SetOutputEnable(true);
     }
 
-    current_track_ = "Ao vivo";
-    if (on_track_update_) {
-        on_track_update_(station_name_, current_track_);
-    }
+    while (running_ && !stop_requested_) {
+        int r = esp_http_client_read(client, reinterpret_cast<char*>(read_chunk), sizeof(read_chunk));
+        if (r > 0) {
+            mp3_buf.insert(mp3_buf.end(), read_chunk, read_chunk + r);
 
-    constexpr size_t kChunkSize = 1024;
-    std::vector<uint8_t> buf(kChunkSize);
-    int bytes_since_meta = 0;
+            size_t consumed = 0;
+            while (mp3_buf.size() - consumed > 0) {
+                int samples = mp3dec_decode_frame(
+                    &mp3d,
+                    mp3_buf.data() + consumed,
+                    static_cast<int>(mp3_buf.size() - consumed),
+                    pcm_out.data(),
+                    &info
+                );
 
-    while (!stop_requested_.load()) {
-        size_t to_read = kChunkSize;
-        if (metaint > 0) {
-            int remaining = metaint - bytes_since_meta;
-            if (remaining <= 0) {
-                uint8_t len_byte = 0;
-                int r = esp_http_client_read(client, reinterpret_cast<char*>(&len_byte), 1);
-                if (r <= 0) {
+                if (info.frame_bytes <= 0) {
                     break;
                 }
-                int meta_bytes = static_cast<int>(len_byte) * 16;
-                if (meta_bytes > 0) {
-                    std::string meta_str(meta_bytes, '\0');
-                    int got = 0;
-                    while (got < meta_bytes && !stop_requested_.load()) {
-                        int chunk = esp_http_client_read(client, &meta_str[got], meta_bytes - got);
-                        if (chunk <= 0) break;
-                        got += chunk;
-                    }
-                    std::string parsed_title = ParseStreamTitle(meta_str);
-                    if (!parsed_title.empty() && parsed_title != current_track_) {
-                        current_track_ = parsed_title;
-                        ESP_LOGI(TAG, "Música/Faixa atual: %s", current_track_.c_str());
-                        if (on_track_update_) {
-                            on_track_update_(station_name_, current_track_);
+
+                consumed += static_cast<size_t>(info.frame_bytes);
+
+                if (samples > 0 && codec) {
+                    int out_ch = codec->output_channels();
+                    if (out_ch <= 0) out_ch = 1;
+
+                    if (info.channels == out_ch) {
+                        codec->OutputData(pcm_out.data(), samples * out_ch);
+                    } else if (info.channels == 2 && out_ch == 1) {
+                        for (int i = 0; i < samples; ++i) {
+                            int32_t mix = (int32_t)pcm_out[i * 2] + (int32_t)pcm_out[i * 2 + 1];
+                            mono_out[i] = (int16_t)(mix / 2);
                         }
+                        codec->OutputData(mono_out.data(), samples);
+                    } else if (info.channels == 1 && out_ch == 2) {
+                        for (int i = 0; i < samples; ++i) {
+                            mono_out[i * 2] = pcm_out[i];
+                            mono_out[i * 2 + 1] = pcm_out[i];
+                        }
+                        codec->OutputData(mono_out.data(), samples * 2);
+                    } else {
+                        codec->OutputData(pcm_out.data(), samples * info.channels);
                     }
                 }
-                bytes_since_meta = 0;
-                continue;
             }
-            if (static_cast<int>(to_read) > remaining) {
-                to_read = static_cast<size_t>(remaining);
-            }
-        }
 
-        int read_len = esp_http_client_read(client, reinterpret_cast<char*>(buf.data()), static_cast<int>(to_read));
-        if (read_len < 0) {
-            ESP_LOGW(TAG, "Erro de leitura no stream");
+            if (consumed > 0) {
+                mp3_buf.erase(mp3_buf.begin(), mp3_buf.begin() + consumed);
+            }
+        } else if (r == 0) {
+            vTaskDelay(pdMS_TO_TICKS(10));
+        } else {
+            ESP_LOGW(TAG, "Erro na leitura HTTP do stream: %d", r);
             break;
-        }
-        if (read_len == 0) {
-            vTaskDelay(pdMS_TO_TICKS(20));
-            continue;
-        }
-
-        if (metaint > 0) {
-            bytes_since_meta += read_len;
-        }
-
-        if (codec && !stop_requested_.load() && read_len > 0) {
-            // Ainda sem decodificador MP3/AAC: nao enviar bytes comprimidos direto como PCM
-            static uint32_t last_log = 0;
-            uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
-            if (now - last_log > 2000) {
-                ESP_LOGI(TAG, "Recebidos %d bytes do stream (aguardando decoder MP3/AAC)", read_len);
-                last_log = now;
-            }
         }
     }
 
     esp_http_client_close(client);
     esp_http_client_cleanup(client);
-    ESP_LOGI(TAG, "Stream da rádio encerrado");
+    running_ = false;
 }
