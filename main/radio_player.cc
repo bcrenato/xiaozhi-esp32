@@ -1,4 +1,5 @@
 #include "radio_player.h"
+#include "esp_crt_bundle.h"
 #include "board.h"
 #include "audio_codec.h"
 #include <esp_http_client.h>
@@ -132,6 +133,7 @@ void RadioPlayer::RunStreamLoop() {
     cfg.buffer_size = 2048;
     cfg.buffer_size_tx = 1024;
     cfg.disable_auto_redirect = false;
+    cfg.crt_bundle_attach = esp_crt_bundle_attach;
 
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (!client) {
