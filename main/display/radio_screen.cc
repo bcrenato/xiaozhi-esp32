@@ -91,7 +91,7 @@ void RadioScreen::Show(lv_obj_t* parent, const std::string& station_name, const 
     lv_obj_move_foreground(container_);
 
     is_playing_ = true;
-    anim_timer_ = lv_timer_create(AnimTimerCb, 100, this);
+    anim_timer_ = lv_timer_create(AnimTimerCb, 150, this);
 }
 
 void RadioScreen::BuildSpectrum() {
