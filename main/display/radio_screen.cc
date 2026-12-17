@@ -4,11 +4,9 @@
 #include "board.h"
 #include "display.h"
 
-RadioScreen::~RadioScreen() = default;
+RadioScreen::RadioScreen() = default;
 
-RadioScreen::~RadioScreen() {
-    Hide();
-}
+RadioScreen::~RadioScreen() = default;
 
 void RadioScreen::Hide() {
     if (anim_timer_) {
