@@ -174,22 +174,33 @@ void Application::Initialize() {
     
     mcp_server.AddTool(
         "self.display.show_weather",
-        "Show a weather card on the device LCD display whenever answering about weather or temperature. Pass location, temp, and condition.",
+        "Show a weather card on the device LCD display whenever answering about weather or temperature. "
+        "Pass location, temp, and condition. Optionally pass a real 3-day forecast in the 'forecast' parameter "
+        "using the format: Cidade|HOJE,tmin,tmax,rain,code|AMANHA,tmin,tmax,rain,code|DEPOIS,tmin,tmax,rain,code "
+        "(weathercode: 0=sol, 2=parcial, 3=nublado, 61=chuva, 95=trovoada, etc.).",
         PropertyList({
             Property("location", kPropertyTypeString, ""),
             Property("temp", kPropertyTypeString, ""),
-            Property("condition", kPropertyTypeString, "")
+            Property("condition", kPropertyTypeString, ""),
+            Property("forecast", kPropertyTypeString, "")
         }),
         [](const PropertyList& properties) -> ReturnValue {
             std::string location = properties["location"].value<std::string>();
             std::string temp_str = properties["temp"].value<std::string>();
             std::string condition = properties["condition"].value<std::string>();
+            std::string forecast = properties["forecast"].value<std::string>();
 
             if (location.empty()) {
                 location = "NILÓPOLIS";
             }
 
-            // Extrai o numero inteiro da temperatura (ex: "28°C" -> 28)
+            // Se o servidor passou uma previsão real de 3 dias, usa diretamente.
+            if (!forecast.empty()) {
+                WeatherScreen_ShowFromServer(forecast.c_str());
+                return true;
+            }
+
+            // Caso contrário, monta a previsão a partir da temperatura atual (comportamento antigo).
             int temp_now = 26;
             size_t pos = temp_str.find_first_of("-0123456789");
             if (pos != std::string::npos) {
@@ -202,7 +213,7 @@ void Application::Initialize() {
             int rain_prob = (code >= 51) ? 80 : ((code >= 2) ? 30 : 10);
 
             // Monta o payload no formato esperado por WeatherScreen_ShowFromServer:
-            // Cidade|Hoje,tmin,tmax,rain,code|Dia2,tmin,tmax,rain,code|Dia3,tmin,tmax,rain,code
+            // Cidade|HOJE,tmin,tmax,rain,code|Dia2,tmin,tmax,rain,code|Dia3,tmin,tmax,rain,code
             char payload[160];
             snprintf(payload, sizeof(payload),
                      "%s|HOJE,%d,%d,%d,%d|AMANHA,%d,%d,%d,%d|DEPOIS,%d,%d,%d,%d",
@@ -360,9 +371,6 @@ void Application::Run() {
         }
 
        if (bits & MAIN_EVENT_STATE_CHANGED) {
-            if (GetDeviceState() != kDeviceStateIdle) {
-                WeatherScreen_Close();
-            }
             HandleStateChangedEvent();
         }
 
@@ -888,12 +896,26 @@ void Application::InitializeProtocol() {
                 if (!TextGlyphPayload::Parse(root, glyphs, bpp)) {
                     glyphs.clear();
                 }
-                ESP_LOGI(TAG, ">> %s", text->valuestring);               
+                ESP_LOGI(TAG, ">> %s", text->valuestring);              
                 Schedule([display, message = std::string(text->valuestring),
                           glyphs = std::move(glyphs), bpp]() {
                     display->AddTextGlyphs(glyphs, bpp);
                     display->SetChatMessage("user", message.c_str());
                 });
+
+                // --- Pedido de clima: mostra tela de 3 dias (cache ou consulta direta Open-Meteo) ---
+                std::string spoken = text->valuestring;
+                std::string lower;
+                lower.reserve(spoken.size());
+                for (unsigned char ch : spoken) lower.push_back(static_cast<char>(std::tolower(ch)));
+                bool wants_weather = (lower.find("clima") != std::string::npos) ||
+                                     (lower.find("tempo") != std::string::npos) ||
+                                     (lower.find("temperatura") != std::string::npos) ||
+                                     (lower.find("previs") != std::string::npos);
+                if (wants_weather) {
+                    WeatherScreen_ShowCached();
+                }
+                // --------------------------------------------------------------------------------
             }
         } else if (strcmp(type->valuestring, "llm") == 0) {
             auto emotion = cJSON_GetObjectItem(root, "emotion");
