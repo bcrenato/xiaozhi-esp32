@@ -1,6 +1,8 @@
 #include "radio_screen.h"
 #include <cmath>
 #include <cstdlib>
+#include "../board.h"
+#include "display.h"
 
 RadioScreen::RadioScreen() = default;
 
@@ -216,6 +218,9 @@ RadioScreen g_radio_screen;
 void RadioScreen_Show(const char* payload) {
     if (!payload) return;
 
+    lv_obj_t* scr = lv_scr_act();
+    if (!scr) return;
+
     std::string raw(payload);
     std::string station = raw;
     std::string track = "Ao vivo";
@@ -229,7 +234,11 @@ void RadioScreen_Show(const char* payload) {
         }
     }
 
-    g_radio_screen.Show(lv_scr_act(), station, track);
+    auto display = Board::GetInstance().GetDisplay();
+    if (display) {
+        DisplayLockGuard lock(display);
+        g_radio_screen.Show(scr, station, track);
+    }
 }
 
 void RadioScreen_UpdateTrack(const char* track) {
