@@ -14,6 +14,8 @@
 #include <cstring>
 #include <memory>
 #include <vector>
+// O minimp3 usa ~16 KB de pilha; a task radio_stream reserva 32 KB para isso
+#pragma GCC diagnostic ignored "-Wframe-larger-than="
 #define MINIMP3_ONLY_MP3
 #define MINIMP3_NO_SIMD
 #define MINIMP3_IMPLEMENTATION
