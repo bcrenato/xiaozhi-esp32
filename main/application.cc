@@ -441,6 +441,7 @@ void Application::Run() {
                 idle_seconds++;
                 if (idle_seconds == 20) {
                     ESP_LOGI(TAG, "20s em repouso: ativando protecao de tela");
+                    RadioScreen_Close();
                     WeatherScreen_ShowIdleSaver();
                 }
             } else {
