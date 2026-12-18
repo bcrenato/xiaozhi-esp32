@@ -4,14 +4,20 @@
 #include "board.h"
 
 #include <esp_crt_bundle.h>
-#include <esp_http_client.h>
-#include <esp_log.h>
 
 #include <algorithm>
+
 #include <cstring>
+
 #include <string>
 
 #define TAG "NewsPlayer"
+
+// Forward declarations
+struct DecodeTaskArg;
+struct PlaybackState;
+void StreamTask(void* arg);
+void DecodeTask(void* arg);
 
 namespace {
 
@@ -137,12 +143,8 @@ bool DownloadFeed(const char* url, std::string& body) {
     return !body.empty();
 }
 
-// Forward declarations
-struct DecodeTaskArg;
-void StreamTask(void* arg);
-void DecodeTask(void* arg);
+// Structs internas
 
-// Estado interno do NewsPlayer para reprodução
 struct PlaybackState {
     esp_http_client_handle_t client = nullptr;
     std::atomic<size_t> head{0}, tail{0};
@@ -179,9 +181,150 @@ struct PlaybackState {
         tail += n;
         return n;
     }
-}  // namespace
+};
 
-} // namespace
+struct DecodeTaskArg {
+    NewsPlayer* player;
+    PlaybackState stream;
+    const uint8_t* meta;
+    size_t meta_len;
+};
+
+// FreeRTOS tasks - defined after struct definitions
+
+void StreamTask(void* arg) {
+    auto* task_arg = static_cast<DecodeTaskArg*>(arg);
+    auto& stream = task_arg->stream;
+
+    int errors = 0, reconnects = 0;
+    while (stream.Active() && !stream.done) {
+        int r = esp_http_client_read(stream.client, reinterpret_cast<char*>(stream.buffer + stream.Used()), stream.buffer_size - stream.Used());
+        if (r <= 0) {
+            if (stream.client && ++errors <= 3) {
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
+            if (stream.client) esp_http_client_cleanup(stream.client);
+            stream.client = nullptr;
+            if (++reconnects > 5) break;
+            ESP_LOGW(TAG, "Reconectando (%d)", reconnects);
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
+        errors = 0;
+        reconnects = 0;
+        stream.Write(stream.buffer + stream.Used(), r);
+    }
+
+    stream.eof = true;
+    while (!stream.done) vTaskDelay(pdMS_TO_TICKS(20));
+    if (stream.client) esp_http_client_cleanup(stream.client);
+    task_arg->player->running_.store(false);
+    delete task_arg;
+    vTaskDelete(nullptr);
+}
+
+void DecodeTask(void* arg) {
+    auto* task_arg = static_cast<DecodeTaskArg*>(arg);
+    auto* player = task_arg->player;
+    auto& stream = task_arg->stream;
+
+    auto codec = Board::GetInstance().GetAudioCodec();
+    esp_mp3_dec_register();
+    esp_aac_dec_register();
+
+    esp_aac_dec_cfg_t aac_cfg = ESP_AAC_DEC_CONFIG_DEFAULT();
+    aac_cfg.aac_plus_enable = true;
+    esp_audio_simple_dec_cfg_t cfg = {};
+    cfg.dec_type = stream.aac ? ESP_AUDIO_SIMPLE_DEC_TYPE_AAC : ESP_AUDIO_SIMPLE_DEC_TYPE_MP3;
+    if (stream.aac) {
+        cfg.cfg_size = sizeof(aac_cfg);
+        cfg.dec_cfg = &aac_cfg;
+    }
+    esp_audio_simple_dec_handle_t dec = nullptr;
+    if (!codec || esp_audio_simple_dec_open(&cfg, &dec) != ESP_AUDIO_ERR_OK) {
+        ESP_LOGE(TAG, "Falha ao abrir o decodificador");
+        player->running_.store(false);
+        delete task_arg;
+        vTaskDelete(nullptr);
+        return;
+    }
+
+    std::vector<uint8_t> in(2048), pcm(8192);
+    std::vector<int16_t> mono, out;
+    float pos = 0.0f;
+    int16_t prev = 0;
+    bool buffering = true;
+
+    while (stream.Active()) {
+        if (buffering && (stream.Used() >= 48 * 1024 || stream.Used() >= stream.buffer_size / 2 || stream.eof)) {
+            buffering = false;
+        }
+        size_t len = buffering ? 0 : stream.Read(in.data(), in.size());
+        if (len == 0) {
+            if (stream.eof && stream.Used() == 0) break;
+            if (!buffering) ESP_LOGW(TAG, "Buffer vazio, recarregando");
+            buffering = true;
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+
+        esp_audio_simple_dec_raw_t raw = {};
+        raw.buffer = in.data();
+        raw.len = len;
+        while (raw.len > 0 && stream.Active()) {
+            esp_audio_simple_dec_out_t frame = {};
+            frame.buffer = pcm.data();
+            frame.len = pcm.size();
+            esp_audio_err_t ret = esp_audio_simple_dec_process(dec, &raw, &frame);
+            if (ret == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH) {
+                pcm.resize(frame.needed_size);
+                continue;
+            }
+            if (ret != ESP_AUDIO_ERR_OK) break;
+            raw.buffer += raw.consumed;
+            raw.len -= raw.consumed;
+            if (frame.decoded_size == 0) {
+                if (raw.consumed == 0) break;
+                continue;
+            }
+
+            esp_audio_simple_dec_info_t info = {};
+            esp_audio_simple_dec_get_info(dec, &info);
+            if (info.channel == 0 || info.bits_per_sample != 16) continue;
+            const int16_t* src = reinterpret_cast<const int16_t*>(frame.buffer);
+            int samples = frame.decoded_size / (2 * info.channel);
+            if (samples == 0) continue;
+            mono.resize(samples);
+            for (int i = 0; i < samples; ++i) {
+                mono[i] = info.channel == 2 ? (src[i * 2] + src[i * 2 + 1]) / 2 : src[i];
+            }
+
+            const float step = static_cast<float>(info.sample_rate) / codec->output_sample_rate();
+            const int ch = std::max(1, codec->output_channels());
+            out.clear();
+            while (pos < samples) {
+                int i = static_cast<int>(pos);
+                int a = i == 0 ? prev : mono[i - 1];
+                int16_t v = a + static_cast<int>((mono[i] - a) * (pos - i));
+                out.insert(out.end(), ch, v);
+                pos += step;
+            }
+            pos -= samples;
+            prev = mono[samples - 1];
+
+            if (!codec->output_enabled()) codec->EnableOutput(true);
+            if (stream.Active() && !out.empty()) codec->OutputData(out);
+        }
+    }
+
+    esp_audio_simple_dec_close(dec);
+    player->running_.store(false);
+    delete task_arg;
+    vTaskDelete(nullptr);
+}
+
+} // namespace <- needs semicolon!
 
 NewsPlayer& NewsPlayer::GetInstance() {
     static NewsPlayer instance;
@@ -306,7 +449,7 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
 
     esp_http_client_fetch_headers(state->client);
 
-    // Armazenar state no instance para as tasks acessarem
+    // Cria task_arg e inicia tasks
     DecodeTaskArg* task_arg = new DecodeTaskArg();
     task_arg->player = this;
     task_arg->stream = *state;
@@ -325,7 +468,6 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
     // Inicia a task de decodificação
     if (xTaskCreate(DecodeTask, "news_decode", 12 * 1024, task_arg, 5, nullptr) != pdPASS) {
         ESP_LOGE(TAG, "Sem memória para task de decodificação");
-        // A task de streaming terminará e limpará os recursos
         running_.store(false);
         heap_caps_free(state->buffer);
         delete state;
@@ -338,145 +480,4 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
 void NewsPlayer::Stop() {
     running_.store(false);
     ++generation_;  // Força tasks a verificarem a nova geração
-}
-
-// Definição da struct DecodeTaskArg - deve estar antes de DecodeTask
-struct DecodeTaskArg {
-    NewsPlayer* player;
-    PlaybackState stream;
-    const uint8_t* meta;
-    size_t meta_len;
-};
-
-void DecodeTask(void* arg) {
-    auto* task_arg = static_cast<DecodeTaskArg*>(arg);
-    auto* player = task_arg->player;
-    auto& stream = task_arg->stream;
-
-    auto codec = Board::GetInstance().GetAudioCodec();
-    esp_mp3_dec_register();
-    esp_aac_dec_register();
-
-    esp_aac_dec_cfg_t aac_cfg = ESP_AAC_DEC_CONFIG_DEFAULT();
-    aac_cfg.aac_plus_enable = true;
-    esp_audio_simple_dec_cfg_t cfg = {};
-    cfg.dec_type = stream.aac ? ESP_AUDIO_SIMPLE_DEC_TYPE_AAC : ESP_AUDIO_SIMPLE_DEC_TYPE_MP3;
-    if (stream.aac) {
-        cfg.cfg_size = sizeof(aac_cfg);
-        cfg.dec_cfg = &aac_cfg;
-    }
-    esp_audio_simple_dec_handle_t dec = nullptr;
-    if (!codec || esp_audio_simple_dec_open(&cfg, &dec) != ESP_AUDIO_ERR_OK) {
-        ESP_LOGE(TAG, "Falha ao abrir o decodificador");
-        player->running_.store(false);
-        delete task_arg;
-        vTaskDelete(nullptr);
-        return;
-    }
-
-    std::vector<uint8_t> in(2048), pcm(8192);
-    std::vector<int16_t> mono, out;
-    float pos = 0.0f;
-    int16_t prev = 0;
-    bool buffering = true;
-
-    while (stream.Active()) {
-        if (buffering && (stream.Used() >= 48 * 1024 || stream.Used() >= stream.buffer_size / 2 || stream.eof)) {
-            buffering = false;
-        }
-        size_t len = buffering ? 0 : stream.Read(in.data(), in.size());
-        if (len == 0) {
-            if (stream.eof && stream.Used() == 0) break;
-            if (!buffering) ESP_LOGW(TAG, "Buffer vazio, recarregando");
-            buffering = true;
-            vTaskDelay(pdMS_TO_TICKS(20));
-            continue;
-        }
-
-        esp_audio_simple_dec_raw_t raw = {};
-        raw.buffer = in.data();
-        raw.len = len;
-        while (raw.len > 0 && stream.Active()) {
-            esp_audio_simple_dec_out_t frame = {};
-            frame.buffer = pcm.data();
-            frame.len = pcm.size();
-            esp_audio_err_t ret = esp_audio_simple_dec_process(dec, &raw, &frame);
-            if (ret == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH) {
-                pcm.resize(frame.needed_size);
-                continue;
-            }
-            if (ret != ESP_AUDIO_ERR_OK) break;
-            raw.buffer += raw.consumed;
-            raw.len -= raw.consumed;
-            if (frame.decoded_size == 0) {
-                if (raw.consumed == 0) break;
-                continue;
-            }
-
-            esp_audio_simple_dec_info_t info = {};
-            esp_audio_simple_dec_get_info(dec, &info);
-            if (info.channel == 0 || info.bits_per_sample != 16) continue;
-            const int16_t* src = reinterpret_cast<const int16_t*>(frame.buffer);
-            int samples = frame.decoded_size / (2 * info.channel);
-            if (samples == 0) continue;
-            mono.resize(samples);
-            for (int i = 0; i < samples; ++i) {
-                mono[i] = info.channel == 2 ? (src[i * 2] + src[i * 2 + 1]) / 2 : src[i];
-            }
-
-            // Reamostra para a taxa do codec
-            const float step = static_cast<float>(info.sample_rate) / codec->output_sample_rate();
-            const int ch = std::max(1, codec->output_channels());
-            out.clear();
-            while (pos < samples) {
-                int i = static_cast<int>(pos);
-                int a = i == 0 ? prev : mono[i - 1];
-                int16_t v = a + static_cast<int>((mono[i] - a) * (pos - i));
-                out.insert(out.end(), ch, v);
-                pos += step;
-            }
-            pos -= samples;
-            prev = mono[samples - 1];
-
-            if (!codec->output_enabled()) codec->EnableOutput(true);
-            if (stream.Active() && !out.empty()) codec->OutputData(out);
-        }
-    }
-
-    esp_audio_simple_dec_close(dec);
-    player->running_.store(false);
-    delete task_arg;
-    vTaskDelete(nullptr);
-}
-
-void StreamTask(void* arg) {
-    auto* task_arg = static_cast<DecodeTaskArg*>(arg);
-    auto& stream = task_arg->stream;
-
-    int errors = 0, reconnects = 0;
-    while (stream.Active() && !stream.done) {
-        int r = esp_http_client_read(stream.client, reinterpret_cast<char*>(stream.buffer + stream.Used()), stream.buffer_size - stream.Used());
-        if (r <= 0) {
-            if (stream.client && ++errors <= 3) {
-                vTaskDelay(pdMS_TO_TICKS(50));
-                continue;
-            }
-            if (stream.client) esp_http_client_cleanup(stream.client);
-            stream.client = nullptr;
-            if (++reconnects > 5) break;
-            ESP_LOGW(TAG, "Reconectando (%d)", reconnects);
-            vTaskDelay(pdMS_TO_TICKS(500));
-            continue;
-        }
-        errors = 0;
-        reconnects = 0;
-        stream.Write(stream.buffer + stream.Used(), r);
-    }
-
-    stream.eof = true;
-    while (!stream.done) vTaskDelay(pdMS_TO_TICKS(20));
-    if (stream.client) esp_http_client_cleanup(stream.client);
-    task_arg->player->running_.store(false);
-    delete task_arg;
-    vTaskDelete(nullptr);
 }
