@@ -306,6 +306,57 @@ void Application::Initialize() {
     }
 );
 
+mcp_server.AddTool(
+    "self.news.play",
+    "Play the latest news episode from the RSS feed. Starts audio streaming.",
+    PropertyList(),
+    [this](const PropertyList&) -> ReturnValue {
+        Schedule([this]() {
+            NewsEpisode episode;
+            if (NewsPlayer::GetInstance().FetchLatest(episode)) {
+                ESP_LOGI(TAG, "Playing news: %s", episode.title.c_str());
+                NewsPlayer::GetInstance().Start(&episode);
+            } else {
+                ESP_LOGE(TAG, "Falha ao buscar episódio de notícias");
+            }
+        });
+        return true;
+    }
+);
+
+mcp_server.AddTool(
+    "self.news.stop",
+    "Stop the news playback immediately.",
+    PropertyList(),
+    [this](const PropertyList&) -> ReturnValue {
+        Schedule([this]() {
+            NewsPlayer::GetInstance().Stop();
+            ESP_LOGI(TAG, "News playback stopped");
+        });
+        return true;
+    }
+);
+
+mcp_server.AddTool(
+    "self.news.next",
+    "Skip to the next news episode/available source.",
+    PropertyList(),
+    [this](const PropertyList&) -> ReturnValue {
+        Schedule([this]() {
+            NewsPlayer::GetInstance().Stop();
+            // Busca o próximo episódio (por enquanto, busca novamente o mais recente)
+            NewsEpisode episode;
+            if (NewsPlayer::GetInstance().FetchLatest(episode)) {
+                ESP_LOGI(TAG, "Playing next news: %s", episode.title.c_str());
+                NewsPlayer::GetInstance().Start(&episode);
+            } else {
+                ESP_LOGE(TAG, "Falha ao buscar próximo episódio de notícias");
+            }
+        });
+        return true;
+    }
+);
+
     mcp_server.LogToolInventory();
 
     // Set network event callback for UI updates and network state handling
