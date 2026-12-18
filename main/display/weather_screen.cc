@@ -760,63 +760,59 @@ static void WeatherFetchTask(void* param) {
         cJSON_Delete(geo);
     }
 
-    if (lat == 0.0 && lon == 0.0) {
-        ESP_LOGE(TAG, "Geocoding falhou para %s: latitude/longitude zero", city.c_str());
-        goto fim;
-    }
+    if (lat != 0.0 || lon != 0.0) {
+        // 2) Forecast: 3 dias de previsão
+        char forecast_url[256];
+        snprintf(forecast_url, sizeof(forecast_url),
+                 "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
+                 "&daily=weathercode,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+                 "&timezone=America/Sao_Paulo&forecast_days=3",
+                 lat, lon);
 
-    // 2) Forecast: 3 dias de previsão
-    char forecast_url[256];
-    snprintf(forecast_url, sizeof(forecast_url),
-             "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-             "&daily=weathercode,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
-             "&timezone=America/Sao_Paulo&forecast_days=3",
-             lat, lon);
+        std::string fc_resp = HttpGet(forecast_url);
 
-    std::string fc_resp = HttpGet(forecast_url);
+        cJSON* fc = cJSON_Parse(fc_resp.c_str());
+        if (fc) {
+            cJSON* daily = cJSON_GetObjectItem(fc, "daily");
+            if (daily) {
+                cJSON* codes = cJSON_GetObjectItem(daily, "weathercode");
+                cJSON* tmaxs = cJSON_GetObjectItem(daily, "temperature_2m_max");
+                cJSON* tmins = cJSON_GetObjectItem(daily, "temperature_2m_min");
+                cJSON* rains = cJSON_GetObjectItem(daily, "precipitation_probability_max");
 
-    cJSON* fc = cJSON_Parse(fc_resp.c_str());
-    if (fc) {
-        cJSON* daily = cJSON_GetObjectItem(fc, "daily");
-        if (daily) {
-            cJSON* codes = cJSON_GetObjectItem(daily, "weathercode");
-            cJSON* tmaxs = cJSON_GetObjectItem(daily, "temperature_2m_max");
-            cJSON* tmins = cJSON_GetObjectItem(daily, "temperature_2m_min");
-            cJSON* rains = cJSON_GetObjectItem(daily, "precipitation_probability_max");
+                bool has_codes = codes && cJSON_IsArray(codes);
+                bool has_tmaxs = tmaxs && cJSON_IsArray(tmaxs);
+                bool has_tmins = tmins && cJSON_IsArray(tmins);
+                bool has_rains = rains && cJSON_IsArray(rains);
 
-            bool has_codes = codes && cJSON_IsArray(codes);
-            bool has_tmaxs = tmaxs && cJSON_IsArray(tmaxs);
-            bool has_tmins = tmins && cJSON_IsArray(tmins);
-            bool has_rains = rains && cJSON_IsArray(rains);
-
-            if (has_codes || has_tmaxs || has_tmins || has_rains) {
-                ok = true;
-            }
-
-            int n = 3;
-            for (int i = 0; i < n; i++) {
-                if (has_codes) {
-                    cJSON* item = cJSON_GetArrayItem(codes, i);
-                    if (cJSON_IsNumber(item)) days[i].code = item->valueint;
+                if (has_codes || has_tmaxs || has_tmins || has_rains) {
+                    ok = true;
                 }
-                if (has_tmaxs) {
-                    cJSON* item = cJSON_GetArrayItem(tmaxs, i);
-                    if (cJSON_IsNumber(item)) days[i].tmax = item->valueint;
-                }
-                if (has_tmins) {
-                    cJSON* item = cJSON_GetArrayItem(tmins, i);
-                    if (cJSON_IsNumber(item)) days[i].tmin = item->valueint;
-                }
-                if (has_rains) {
-                    cJSON* item = cJSON_GetArrayItem(rains, i);
-                    if (cJSON_IsNumber(item)) days[i].rain = item->valueint;
+
+                int n = 3;
+                for (int i = 0; i < n; i++) {
+                    if (has_codes) {
+                        cJSON* item = cJSON_GetArrayItem(codes, i);
+                        if (cJSON_IsNumber(item)) days[i].code = item->valueint;
+                    }
+                    if (has_tmaxs) {
+                        cJSON* item = cJSON_GetArrayItem(tmaxs, i);
+                        if (cJSON_IsNumber(item)) days[i].tmax = item->valueint;
+                    }
+                    if (has_tmins) {
+                        cJSON* item = cJSON_GetArrayItem(tmins, i);
+                        if (cJSON_IsNumber(item)) days[i].tmin = item->valueint;
+                    }
+                    if (has_rains) {
+                        cJSON* item = cJSON_GetArrayItem(rains, i);
+                        if (cJSON_IsNumber(item)) days[i].rain = item->valueint;
+                    }
                 }
             }
+            cJSON_Delete(fc);
         }
-        cJSON_Delete(fc);
     }
 
-fim:
     // Salva apenas se obteve dados válidos
     if (ok) {
         s_last_city = city;
@@ -831,7 +827,7 @@ fim:
     } else {
         ESP_LOGE(TAG, "Falha ao obter clima da Open-Meteo para %s", city.c_str());
         s_has_last_weather = false;
-        // Não mostra overlay: deixa a proteção de tela sem dados ou com mensagem de erro
+        // Não mostra overlay: deixa a proteção de tela sem dados
         Application::GetInstance().Schedule([]() {
             ESP_LOGW(TAG, "Nenhum dado de clima válido para exibir");
         });
