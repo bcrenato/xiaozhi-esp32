@@ -184,7 +184,10 @@ bool NewsPlayer::FetchLatest(NewsEpisode& episode) {
 
     episode = std::move(result);
 
-    ESP_LOGI(TAG, "Episódio encontrado: %s", episode.title.c_str());
+    ESP_LOGI(TAG, "Fonte: %s", episode.source.c_str());
+    ESP_LOGI(TAG, "Título: %s", episode.title.c_str());
+    ESP_LOGI(TAG, "Data: %s", episode.pub_date.c_str());
+    ESP_LOGI(TAG, "URL do áudio: %s", episode.audio_url.c_str());
 
     return true;
 }
