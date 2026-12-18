@@ -1,6 +1,8 @@
 
 #include "news_player.h"
 
+#include "board.h"
+
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
 #include <esp_log.h>
@@ -135,6 +137,11 @@ bool DownloadFeed(const char* url, std::string& body) {
     return !body.empty();
 }
 
+// Forward declarations
+struct DecodeTaskArg;
+void StreamTask(void* arg);
+void DecodeTask(void* arg);
+
 // Estado interno do NewsPlayer para reprodução
 struct PlaybackState {
     esp_http_client_handle_t client = nullptr;
@@ -172,7 +179,7 @@ struct PlaybackState {
         tail += n;
         return n;
     }
-};
+}  // namespace
 
 } // namespace
 
@@ -300,7 +307,6 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
     esp_http_client_fetch_headers(state->client);
 
     // Armazenar state no instance para as tasks acessarem
-    // Usando o padrão de passing arg via task create
     DecodeTaskArg* task_arg = new DecodeTaskArg();
     task_arg->player = this;
     task_arg->stream = *state;
@@ -334,7 +340,7 @@ void NewsPlayer::Stop() {
     ++generation_;  // Força tasks a verificarem a nova geração
 }
 
-// Definição da struct DecodeTaskArg (necessária pois usada em tasks)
+// Definição da struct DecodeTaskArg - deve estar antes de DecodeTask
 struct DecodeTaskArg {
     NewsPlayer* player;
     PlaybackState stream;
