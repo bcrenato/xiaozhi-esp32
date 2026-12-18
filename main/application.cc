@@ -232,6 +232,23 @@ void Application::Initialize() {
     );
 
     mcp_server.AddTool(
+        "self.settings.set_city",
+        "Define a cidade fixa usada na proteção de tela (idle saver) e nas consultas de clima quando nenhuma cidade é especificada. "
+        "Salva em NVS para persistir entre reinicializações. Exemplo: city=\"Nilópolis\".",
+        PropertyList({
+            Property("city", kPropertyTypeString, "")
+        }),
+        [](const PropertyList& properties) -> ReturnValue {
+            std::string city = properties["city"].value<std::string>();
+            if (city.empty()) {
+                return false;
+            }
+            WeatherScreen_SetIdleCity(city.c_str());
+            return true;
+        }
+    );
+
+    mcp_server.AddTool(
         "self.radio.play",
         "Play an online radio station on the device and show the radio screen. "
         "Argument station: only the station name, plus the city if the user says it (e.g. 'CBN', 'Jovem Pan São Paulo').",
@@ -906,6 +923,20 @@ void Application::InitializeProtocol() {
                     display->AddTextGlyphs(glyphs, bpp);
                     display->SetChatMessage("user", message.c_str());
                 });
+
+                // --- Pedido de clima: consulta direta na Open-Meteo via firmware ---
+                std::string spoken = text->valuestring;
+                std::string lower;
+                lower.reserve(spoken.size());
+                for (unsigned char ch : spoken) lower.push_back(static_cast<char>(std::tolower(ch)));
+                bool wants_weather = (lower.find("clima") != std::string::npos) ||
+                                     (lower.find("tempo") != std::string::npos) ||
+                                     (lower.find("temperatura") != std::string::npos) ||
+                                     (lower.find("previs") != std::string::npos);
+                if (wants_weather) {
+                    WeatherScreen_ShowCached();
+                }
+                // -------------------------------------------------------------------
             }
         } else if (strcmp(type->valuestring, "llm") == 0) {
             auto emotion = cJSON_GetObjectItem(root, "emotion");
