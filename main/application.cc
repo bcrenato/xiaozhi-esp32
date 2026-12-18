@@ -15,6 +15,7 @@
 #include "display/radio_screen.h"
 #include "radio_player.h"
 #include "display/lcd_display.h"
+#include "news_player.h"
 #include <cctype>
 
 #include <driver/gpio.h>
@@ -285,6 +286,25 @@ void Application::Initialize() {
             return true;
         }
     );
+
+    mcp_server.AddTool(
+    "self.news.test",
+    "Test the news RSS feed and report the latest episode information.",
+    PropertyList(),
+    [this](const PropertyList&) -> ReturnValue {
+        Schedule([]() {
+            NewsEpisode episode;
+
+            if (NewsPlayer::GetInstance().FetchLatest(episode)) {
+                ESP_LOGI("NewsTest", "RSS OK: %s", episode.title.c_str());
+            } else {
+                ESP_LOGE("NewsTest", "Falha ao consultar o RSS");
+            }
+        });
+
+        return true;
+    }
+);
 
     mcp_server.LogToolInventory();
 
