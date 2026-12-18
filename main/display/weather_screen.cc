@@ -690,6 +690,21 @@ static esp_err_t http_event_handler(esp_http_client_event_t* evt) {
     return ESP_OK;
 }
 
+static std::string UrlEncode(const std::string& value) {
+    std::string encoded;
+    encoded.reserve(value.size() * 2);
+    for (unsigned char c : value) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            encoded.push_back(static_cast<char>(c));
+        } else {
+            char buf[4];
+            snprintf(buf, sizeof(buf), "%%%02X", c);
+            encoded += buf;
+        }
+    }
+    return encoded;
+}
+
 static std::string HttpGet(const std::string& url) {
     std::string result;
     esp_http_client_config_t config = {};
@@ -715,7 +730,8 @@ static void WeatherFetchTask(void* param) {
     delete city_ptr;
 
     // 1) Geocoding: nome da cidade -> latitude/longitude
-    std::string geo_url = "https://geocoding-api.open-meteo.com/v1/search?name=" + city +
+    std::string encoded_city = UrlEncode(city);
+    std::string geo_url = "https://geocoding-api.open-meteo.com/v1/search?name=" + encoded_city +
                           "&count=1&language=pt&format=json";
     std::string geo_resp = HttpGet(geo_url);
 
@@ -808,7 +824,7 @@ void WeatherScreen_FetchAndShow(const char* city) {
         }
     }
     std::string* city_ptr = new std::string(city);
-    xTaskCreate(WeatherFetchTask, "weather_fetch", 4096 * 2, city_ptr, 5, nullptr);
+    xTaskCreate(WeatherFetchTask, "weather_fetch", 4096 * 4, city_ptr, 5, nullptr);
 }
 
 void WeatherScreen_ShowCached() {
