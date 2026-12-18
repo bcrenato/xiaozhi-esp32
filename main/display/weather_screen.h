@@ -14,5 +14,9 @@ void WeatherScreen_FetchAndShow(const char* city);
 // Mostra o último clima recebido/consultado. Se não houver dados em cache, consulta direto na Open-Meteo.
 void WeatherScreen_ShowCached();
 
+// Define a cidade fixa para a protecao de tela (idle saver).
+// Se nao definido, usa a ultima cidade pesquisada como fallback.
+void WeatherScreen_SetIdleCity(const char* city);
+
 void WeatherScreen_ShowIdleSaver();
 void WeatherScreen_Close();
