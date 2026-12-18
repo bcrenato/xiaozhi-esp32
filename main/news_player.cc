@@ -92,6 +92,8 @@ bool DownloadFeed(const char* url, std::string& body) {
     config.buffer_size = 4096;
     config.crt_bundle_attach = esp_crt_bundle_attach;
     config.user_agent = "Alexa-NewsPlayer/1.0";
+    config.disable_auto_redirect = false;
+    config.max_redirection_count = 5;
 
     auto client = esp_http_client_init(&config);
     if (!client) return false;
