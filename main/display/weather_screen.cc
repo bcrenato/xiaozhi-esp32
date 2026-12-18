@@ -729,6 +729,17 @@ static void WeatherFetchTask(void* param) {
     std::string city = *city_ptr;
     delete city_ptr;
 
+    bool ok = false;
+    Days days{};
+    static const char* kDefaultNames[3] = {"HOJE", "AMANHA", "DEPOIS"};
+    for (int i = 0; i < 3; i++) {
+        snprintf(days[i].name, sizeof(days[i].name), "%s", kDefaultNames[i]);
+        days[i].tmin = 18;
+        days[i].tmax = 26;
+        days[i].rain = 20;
+        days[i].code = 0;
+    }
+
     // 1) Geocoding: nome da cidade -> latitude/longitude
     std::string encoded_city = UrlEncode(city);
     std::string geo_url = "https://geocoding-api.open-meteo.com/v1/search?name=" + encoded_city +
@@ -749,6 +760,11 @@ static void WeatherFetchTask(void* param) {
         cJSON_Delete(geo);
     }
 
+    if (lat == 0.0 && lon == 0.0) {
+        ESP_LOGE(TAG, "Geocoding falhou para %s: latitude/longitude zero", city.c_str());
+        goto fim;
+    }
+
     // 2) Forecast: 3 dias de previsão
     char forecast_url[256];
     snprintf(forecast_url, sizeof(forecast_url),
@@ -759,16 +775,6 @@ static void WeatherFetchTask(void* param) {
 
     std::string fc_resp = HttpGet(forecast_url);
 
-    Days days{};
-    static const char* kDefaultNames[3] = {"HOJE", "AMANHA", "DEPOIS"};
-    for (int i = 0; i < 3; i++) {
-        snprintf(days[i].name, sizeof(days[i].name), "%s", kDefaultNames[i]);
-        days[i].tmin = 18;
-        days[i].tmax = 26;
-        days[i].rain = 20;
-        days[i].code = 0;
-    }
-
     cJSON* fc = cJSON_Parse(fc_resp.c_str());
     if (fc) {
         cJSON* daily = cJSON_GetObjectItem(fc, "daily");
@@ -778,21 +784,30 @@ static void WeatherFetchTask(void* param) {
             cJSON* tmins = cJSON_GetObjectItem(daily, "temperature_2m_min");
             cJSON* rains = cJSON_GetObjectItem(daily, "precipitation_probability_max");
 
+            bool has_codes = codes && cJSON_IsArray(codes);
+            bool has_tmaxs = tmaxs && cJSON_IsArray(tmaxs);
+            bool has_tmins = tmins && cJSON_IsArray(tmins);
+            bool has_rains = rains && cJSON_IsArray(rains);
+
+            if (has_codes || has_tmaxs || has_tmins || has_rains) {
+                ok = true;
+            }
+
             int n = 3;
             for (int i = 0; i < n; i++) {
-                if (codes && cJSON_IsArray(codes)) {
+                if (has_codes) {
                     cJSON* item = cJSON_GetArrayItem(codes, i);
                     if (cJSON_IsNumber(item)) days[i].code = item->valueint;
                 }
-                if (tmaxs && cJSON_IsArray(tmaxs)) {
+                if (has_tmaxs) {
                     cJSON* item = cJSON_GetArrayItem(tmaxs, i);
                     if (cJSON_IsNumber(item)) days[i].tmax = item->valueint;
                 }
-                if (tmins && cJSON_IsArray(tmins)) {
+                if (has_tmins) {
                     cJSON* item = cJSON_GetArrayItem(tmins, i);
                     if (cJSON_IsNumber(item)) days[i].tmin = item->valueint;
                 }
-                if (rains && cJSON_IsArray(rains)) {
+                if (has_rains) {
                     cJSON* item = cJSON_GetArrayItem(rains, i);
                     if (cJSON_IsNumber(item)) days[i].rain = item->valueint;
                 }
@@ -801,16 +816,26 @@ static void WeatherFetchTask(void* param) {
         cJSON_Delete(fc);
     }
 
-    // Salva e agenda a exibição na task principal (LVGL não é thread-safe)
-    s_last_city = city;
-    s_last_days = days;
-    s_has_last_weather = true;
-    SaveCityToNvs(city);
+fim:
+    // Salva apenas se obteve dados válidos
+    if (ok) {
+        s_last_city = city;
+        s_last_days = days;
+        s_has_last_weather = true;
+        SaveCityToNvs(city);
 
-    Application::GetInstance().Schedule([days, city]() {
-        ShowOverlay(days, city);
-        ESP_LOGI(TAG, "Clima aberto (Open-Meteo) para %s", city.c_str());
-    });
+        Application::GetInstance().Schedule([days, city]() {
+            ShowOverlay(days, city);
+            ESP_LOGI(TAG, "Clima aberto (Open-Meteo) para %s", city.c_str());
+        });
+    } else {
+        ESP_LOGE(TAG, "Falha ao obter clima da Open-Meteo para %s", city.c_str());
+        s_has_last_weather = false;
+        // Não mostra overlay: deixa a proteção de tela sem dados ou com mensagem de erro
+        Application::GetInstance().Schedule([]() {
+            ESP_LOGW(TAG, "Nenhum dado de clima válido para exibir");
+        });
+    }
 
     vTaskDelete(nullptr);
 }
