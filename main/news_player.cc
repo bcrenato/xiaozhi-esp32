@@ -15,6 +15,12 @@
 
 #include <string>
 
+#include <esp_aac_dec.h>
+
+#include <esp_audio_simple_dec.h>
+
+#include <esp_mp3_dec.h>
+
 #define TAG "NewsPlayer"
 
 // Forward declarations
@@ -223,7 +229,7 @@ void StreamTask(void* arg) {
     stream.eof = true;
     while (!stream.done) vTaskDelay(pdMS_TO_TICKS(20));
     if (stream.client) esp_http_client_cleanup(stream.client);
-    task_arg->player->running_.store(false);
+    player->setRunning(false);
     delete task_arg;
     vTaskDelete(nullptr);
 }
@@ -248,7 +254,7 @@ void DecodeTask(void* arg) {
     esp_audio_simple_dec_handle_t dec = nullptr;
     if (!codec || esp_audio_simple_dec_open(&cfg, &dec) != ESP_AUDIO_ERR_OK) {
         ESP_LOGE(TAG, "Falha ao abrir o decodificador");
-        player->running_.store(false);
+        player->setRunning(false);
         delete task_arg;
         vTaskDelete(nullptr);
         return;
