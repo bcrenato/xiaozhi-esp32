@@ -29,15 +29,20 @@ namespace {
 // ---------------------------------------------------------------------------
 struct NewsSource {
     const char* name;
+    const char* intro;  // frase que o assistente fala antes de começar o áudio
     const char* url;
 };
 
+// Ganho aplicado ao áudio das notícias (podcasts costumam ser mais baixos que o rádio).
+// 1.0 = sem ganho. Se notar distorção em trechos altos, diminua (ex.: 1.5).
+constexpr float kNewsGain = 1.8f;
+
 const NewsSource kSources[] = {
-    {"Resumão Diário",
+    {"Resumão Diário", "Notícias diárias, Resumão do G1",
      "https://www.omnycontent.com/d/playlist/651a251e-06e1-47e0-9336-ac5a00f41628/"
      "c0352a05-8e56-4596-a160-acf0015b7bf1/272b5be8-893c-493b-954e-acf0015b7d07/podcast.rss"},
-    // {"CBN", "https://..."},
-    // {"Jovem Pan News", "https://..."},
+    // {"CBN", "Notícias CBN", "https://..."},
+    // {"Diário JB", "Diário JB", "https://..."},
 };
 constexpr size_t kSourceCount = sizeof(kSources) / sizeof(kSources[0]);
 
@@ -462,7 +467,8 @@ void Play(Ring& ring) {
             while (pos < samples) {
                 int i = static_cast<int>(pos);
                 int a = i == 0 ? prev : mono[i - 1];
-                int16_t v = a + static_cast<int>((mono[i] - a) * (pos - i));
+                int mixed = a + static_cast<int>((mono[i] - a) * (pos - i));
+                int16_t v = static_cast<int16_t>(std::clamp(static_cast<int>(mixed * kNewsGain), -32768, 32767));
                 out.insert(out.end(), ch, v);
                 pos += step;
             }
@@ -494,6 +500,15 @@ NewsPlayer& NewsPlayer::GetInstance() {
 }
 
 size_t NewsPlayer::SourceCount() const { return kSourceCount; }
+
+std::string NewsPlayer::FirstIntro() const { return kSourceCount ? kSources[0].intro : ""; }
+
+std::string NewsPlayer::NextIntro() const {
+    if (kSourceCount == 0) return "";
+    int cur = current_.load();
+    size_t next = cur < 0 ? 0 : (static_cast<size_t>(cur) + 1) % kSourceCount;
+    return kSources[next].intro;
+}
 
 bool NewsPlayer::Play(StatusCallback on_status) { return Launch(0, std::move(on_status)); }
 
