@@ -22,13 +22,13 @@
 
 #define TAG "NewsPlayer"
 
-// Forward declarations
+// Forward declarations - todos dentro do namespace anônimo para evitar duplicatas
+namespace {
+
 struct DecodeTaskArg;
 struct PlaybackState;
 void StreamTask(void* arg);
 void DecodeTask(void* arg);
-
-namespace {
 
 constexpr const char* kResumaoFeed =
     "https://www.omnycontent.com/d/playlist/651a251e-06e1-47e0-9336-ac5a00f41628/c0352a05-8e56-4596-a160-acf0015b7bf1/272b5be8-893c-493b-954e-acf0015b7d07/podcast.rss";
@@ -152,8 +152,7 @@ bool DownloadFeed(const char* url, std::string& body) {
     return !body.empty();
 }
 
-// Structs internas
-
+// Structs internas - definidas DENTRO do namespace
 struct PlaybackState {
     esp_http_client_handle_t client = nullptr;
     std::atomic<size_t> head{0}, tail{0};
@@ -199,8 +198,7 @@ struct DecodeTaskArg {
     size_t meta_len;
 };
 
-// FreeRTOS tasks - defined after struct definitions
-
+// FreeRTOS tasks
 void StreamTask(void* arg) {
     auto* task_arg = static_cast<DecodeTaskArg*>(arg);
     auto& stream = task_arg->stream;
