@@ -47,6 +47,7 @@ enum class AudioFormat { kMp3, kAac, kUnsupported };
 
 struct ConnInfo {
     char content_type[64] = {};
+    size_t location_len = 0;  // tamanho do cabeçalho Location do último redirecionamento
 };
 
 esp_err_t HttpEvent(esp_http_client_event_t* e) {
@@ -54,6 +55,8 @@ esp_err_t HttpEvent(esp_http_client_event_t* e) {
         auto* info = static_cast<ConnInfo*>(e->user_data);
         if (strcasecmp(e->header_key, "content-type") == 0) {
             strlcpy(info->content_type, e->header_value, sizeof(info->content_type));
+        } else if (strcasecmp(e->header_key, "location") == 0) {
+            info->location_len = std::strlen(e->header_value);
         }
     }
     return ESP_OK;
@@ -65,8 +68,9 @@ esp_http_client_handle_t Connect(const std::string& url, size_t range_from, Conn
     esp_http_client_config_t cfg = {};
     cfg.url = url.c_str();
     cfg.timeout_ms = 10000;
-    cfg.buffer_size = 4096;
-    cfg.buffer_size_tx = 2048;
+    // Os redirecionamentos do Omny levam a URLs longas e assinadas: buffers maiores que os do rádio
+    cfg.buffer_size = 6144;
+    cfg.buffer_size_tx = 8192;
     cfg.crt_bundle_attach = esp_crt_bundle_attach;
     cfg.event_handler = HttpEvent;
     cfg.user_data = info;
@@ -86,7 +90,8 @@ esp_http_client_handle_t Connect(const std::string& url, size_t range_from, Conn
         if (esp_http_client_open(client, 0) != ESP_OK) break;
         esp_http_client_fetch_headers(client);
         int status = esp_http_client_get_status_code(client);
-        ESP_LOGI(TAG, "HTTP %d (salto %d)", status, hop);
+        ESP_LOGI(TAG, "HTTP %d (salto %d, Location de %u bytes)", status, hop,
+                 static_cast<unsigned>(info->location_len));
         if (status == 200 && range_from == 0) return client;
         if (status == 206 && range_from > 0) return client;
         if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) break;
