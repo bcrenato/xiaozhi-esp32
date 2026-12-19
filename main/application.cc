@@ -28,6 +28,17 @@
 
 #define TAG "Application"
 
+namespace {
+// Pedidos de notícias reutilizam a fila "pending_radio_" (mesma espera pelo fim da fala do assistente)
+constexpr const char* kPendingNewsPlay = "@news:play";
+constexpr const char* kPendingNewsNext = "@news:next";
+
+bool IsNewsRequest(const std::string& s) { return s == kPendingNewsPlay || s == kPendingNewsNext; }
+
+// Rádio ou notícias tocando: a palavra de ativação e a proteção de tela seguem a mesma regra
+bool MediaPlaying() { return RadioPlayer::GetInstance().IsRunning() || NewsPlayer::GetInstance().IsRunning(); }
+}  // namespace
+
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
 
@@ -267,6 +278,7 @@ void Application::Initialize() {
                 HideStartupWakeWordHint();
                 WeatherScreen_Close();
                 RadioPlayer::GetInstance().Stop();
+                NewsPlayer::GetInstance().Stop();
                 // A tela abre já; o áudio começa depois que o assistente terminar de falar
                 pending_radio_ = station;
                 radio_wait_ticks_ = 0;
@@ -288,74 +300,54 @@ void Application::Initialize() {
     );
 
     mcp_server.AddTool(
-    "self.news.test",
-    "Test the news RSS feed and report the latest episode information.",
-    PropertyList(),
-    [this](const PropertyList&) -> ReturnValue {
-        Schedule([]() {
-            NewsEpisode episode;
+        "self.news.play",
+        "Play the daily news podcast (original audio from RSS feeds) on the device. "
+        "Use ONLY when the user asks to listen to the news or the news podcast. "
+        "Always starts from the first news source, with its latest episode. Not for radio stations.",
+        PropertyList(),
+        [this](const PropertyList&) -> ReturnValue {
+            Schedule([this]() {
+                HideStartupWakeWordHint();
+                WeatherScreen_Close();
+                StopRadio();  // para rádio e notícias que estejam tocando
+                // O áudio começa depois que o assistente terminar de falar
+                pending_radio_ = kPendingNewsPlay;
+                radio_wait_ticks_ = 0;
+            });
+            return true;
+        }
+    );
 
-            if (NewsPlayer::GetInstance().FetchLatest(episode)) {
-                ESP_LOGI("NewsTest", "RSS OK: %s", episode.title.c_str());
-            } else {
-                ESP_LOGE("NewsTest", "Falha ao consultar o RSS");
-            }
-        });
+    mcp_server.AddTool(
+        "self.news.next",
+        "Skip to the next news source and play its latest episode (after the last source it goes back to the first). "
+        "Use ONLY when the user asks for the next news/podcast, e.g. 'próxima'. Not for radio stations or music.",
+        PropertyList(),
+        [this](const PropertyList&) -> ReturnValue {
+            Schedule([this]() {
+                HideStartupWakeWordHint();
+                WeatherScreen_Close();
+                StopRadio();
+                pending_radio_ = kPendingNewsNext;
+                radio_wait_ticks_ = 0;
+            });
+            return true;
+        }
+    );
 
-        return true;
-    }
-);
-
-mcp_server.AddTool(
-    "self.news.play",
-    "Play the latest news episode from the RSS feed. Starts audio streaming.",
-    PropertyList(),
-    [this](const PropertyList&) -> ReturnValue {
-        Schedule([this]() {
-            NewsEpisode episode;
-            if (NewsPlayer::GetInstance().FetchLatest(episode)) {
-                ESP_LOGI(TAG, "Playing news: %s", episode.title.c_str());
-                NewsPlayer::GetInstance().Start(&episode);
-            } else {
-                ESP_LOGE(TAG, "Falha ao buscar episódio de notícias");
-            }
-        });
-        return true;
-    }
-);
-
-mcp_server.AddTool(
-    "self.news.stop",
-    "Stop the news playback immediately.",
-    PropertyList(),
-    [this](const PropertyList&) -> ReturnValue {
-        Schedule([this]() {
-            NewsPlayer::GetInstance().Stop();
-            ESP_LOGI(TAG, "News playback stopped");
-        });
-        return true;
-    }
-);
-
-mcp_server.AddTool(
-    "self.news.next",
-    "Skip to the next news episode/available source.",
-    PropertyList(),
-    [this](const PropertyList&) -> ReturnValue {
-        Schedule([this]() {
-            NewsPlayer::GetInstance().Stop();
-            // Busca o próximo episódio (por enquanto, busca novamente o mais recente)
-            NewsEpisode episode;
-            if (NewsPlayer::GetInstance().FetchLatest(episode)) {
-                ESP_LOGI(TAG, "Playing next news: %s", episode.title.c_str());
-                NewsPlayer::GetInstance().Start(&episode);
-            } else {
-                ESP_LOGE(TAG, "Falha ao buscar próximo episódio de notícias");
-            }
-        });
-        return true;
-    }
-);
+    mcp_server.AddTool(
+        "self.news.stop",
+        "Stop the news playback immediately and end the news session. "
+        "Use ONLY when the user asks to stop the news/podcast. It does not affect the radio.",
+        PropertyList(),
+        [this](const PropertyList&) -> ReturnValue {
+            Schedule([this]() {
+                if (IsNewsRequest(pending_radio_)) pending_radio_.clear();
+                NewsPlayer::GetInstance().Stop();
+            });
+            return true;
+        }
+    );
 
     mcp_server.LogToolInventory();
 
@@ -535,7 +527,7 @@ void Application::Run() {
         if (bits & MAIN_EVENT_CLOCK_TICK) {
             // Religa a palavra de ativação se a rádio parar sozinha
             static bool radio_was_running = false;
-            bool radio_running = RadioPlayer::GetInstance().IsRunning();
+            bool radio_running = MediaPlaying();
             if (radio_was_running && !radio_running && GetDeviceState() == kDeviceStateIdle) {
                 audio_service_.EnableWakeWordDetection(true);
             }
@@ -553,7 +545,7 @@ void Application::Run() {
             if (GetDeviceState() == kDeviceStateIdle && last_error_message_.empty()) {
                 idle_seconds++;
                 if (idle_seconds == 20 && pending_radio_.empty() &&
-                    !RadioPlayer::GetInstance().IsRunning()) {
+                    !MediaPlaying()) {
                     ESP_LOGI(TAG, "20s em repouso: ativando protecao de tela");
                     WeatherScreen_ShowIdleSaver();
                 }
@@ -870,7 +862,7 @@ void Application::InitializeProtocol() {
     });
 
     protocol_->OnAudioChannelClosed([this, &board]() {
-        if (!RadioPlayer::GetInstance().IsRunning()) {
+        if (!MediaPlaying()) {
             board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         }
         Schedule([this]() {
@@ -1364,7 +1356,7 @@ void Application::HandleStateChangedEvent() {
             }
             audio_service_.EnableVoiceProcessing(false);
             // Desligada durante a rádio: o processamento dela faz o áudio travar
-            audio_service_.EnableWakeWordDetection(!RadioPlayer::GetInstance().IsRunning());
+            audio_service_.EnableWakeWordDetection(!MediaPlaying());
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
@@ -1591,6 +1583,17 @@ void Application::StartPendingRadio() {
     audio_service_.ResetDecoder();
     Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
 
+    if (IsNewsRequest(station)) {
+        // Chamado de outra task: por enquanto só registra no log (a tela de notícias vem na próxima etapa)
+        auto on_status = [](const std::string& source, const std::string& title, const std::string& state) {
+            ESP_LOGI(TAG, "Noticias: %s | %s | %s", state.c_str(), source.c_str(), title.c_str());
+        };
+        bool news_ok = station == kPendingNewsPlay ? NewsPlayer::GetInstance().Play(on_status)
+                                                    : NewsPlayer::GetInstance().Next(on_status);
+        if (!news_ok) ESP_LOGE(TAG, "Falha ao iniciar as noticias");
+        return;
+    }
+
     bool ok = RadioPlayer::GetInstance().StartByNameOrQuery(
         station, [](const std::string& name, const std::string& title) {
             RadioScreen_UpdateStation(name.c_str());
@@ -1604,6 +1607,7 @@ void Application::StartPendingRadio() {
 void Application::StopRadio() {
     pending_radio_.clear();
     RadioPlayer::GetInstance().Stop();
+    NewsPlayer::GetInstance().Stop();
     RadioScreen_Close();
 }
 
