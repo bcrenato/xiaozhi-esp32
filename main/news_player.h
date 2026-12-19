@@ -1,8 +1,8 @@
 #pragma once
 
 #include <string>
-#include <atomic>
-#include <functional>
+#include <vector>
+#include <cstddef>
 
 struct NewsEpisode {
     std::string source;
@@ -11,32 +11,25 @@ struct NewsEpisode {
     std::string pub_date;
 };
 
+struct NewsSource {
+    std::string name;
+    std::string rss_url;
+};
+
 class NewsPlayer {
 public:
     static NewsPlayer& GetInstance();
 
-    // Consulta o episódio mais recente de uma fonte RSS.
-    bool FetchLatest(NewsEpisode& episode);
-
-    // Inicia a reprodução do episódio fornecido. Se episode for nullptr,
-    // busca o mais recente do RSS.
-    // Retorna true se a tarefa de reprodução foi iniciada.
-    bool Start(const NewsEpisode* episode = nullptr);
-
-    // Para a reprodução em andamento.
+    bool Play();
+    bool Next();
     void Stop();
 
-    // Retorna verdadeiro se a reprodução está ativa.
-    bool IsRunning() const { return running_.load(); }
+    bool IsPlaying() const;
 
 private:
     NewsPlayer() = default;
-    std::atomic<bool> running_{false};
-    std::atomic<uint32_t> generation_{0};
-    NewsEpisode current_episode_;
 
-public:
-    // Accessor for task lifecycle control
-    bool isRunning() const { return running_.load(); }
-    void setRunning(bool running) { running_.store(running); }
+    std::vector<NewsSource> sources_;
+    size_t current_source_ = 0;
+    bool playing_ = false;
 };
