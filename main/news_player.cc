@@ -238,8 +238,7 @@ void StreamTask(void* arg) {
     while (!stream.done) vTaskDelay(pdMS_TO_TICKS(20));
     if (stream.client) esp_http_client_cleanup(stream.client);
     if (player) player->setRunning(false);
-    // Não deletar state aqui - o DecodeTask faz a limpeza final para evitar double-free
-    delete task_arg;
+    // Não deletar task_arg nem state aqui - o DecodeTask faz a limpeza final
     vTaskDelete(nullptr);
 }
 
@@ -426,7 +425,7 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
     ++generation_;
 
     // Cria a state de playback
-    auto* state = new PlaybackState();
+    PlaybackState* state = new PlaybackState();
     state->buffer_size = 256 * 1024;
     state->buffer = static_cast<uint8_t*>(heap_caps_malloc(state->buffer_size, MALLOC_CAP_SPIRAM));
     if (!state->buffer) {
@@ -456,18 +455,9 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
 
     state->client = esp_http_client_init(&config);
     if (!state->client) {
-        // Tentar com URL limpa (sem query string) em caso de "invalid host"
-        std::string clean_url = CleanAudioUrl(current_episode_.audio_url);
-        if (clean_url != current_episode_.audio_url) {
-            ESP_LOGW(TAG, "Tentando URL limpa sem query string");
-            config.url = clean_url.c_str();
-            state->client = esp_http_client_init(&config);
-        }
-    }
-    if (!state->client) {
         ESP_LOGE(TAG, "Falha ao inicializar cliente HTTP");
         setRunning(false);
-        heap_caps_free(state->buffer);
+        if (state->buffer) heap_caps_free(state->buffer);
         delete state;
         return false;
     }
@@ -477,7 +467,7 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
         ESP_LOGE(TAG, "Falha ao abrir conexão HTTP: %s", esp_err_to_name(err));
         esp_http_client_cleanup(state->client);
         setRunning(false);
-        heap_caps_free(state->buffer);
+        if (state->buffer) heap_caps_free(state->buffer);
         delete state;
         return false;
     }
@@ -494,18 +484,20 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
         ESP_LOGE(TAG, "Sem memória para task de streaming");
         esp_http_client_cleanup(state->client);
         setRunning(false);
-        heap_caps_free(state->buffer);
+        if (state->buffer) heap_caps_free(state->buffer);
         delete state;
         delete task_arg;
         return false;
     }
 
-    // Inicia a task de decodificação
+    // Inicia a task de decodificação (responsável pela limpeza final do state)
     if (xTaskCreate(DecodeTask, "news_decode", 12 * 1024, task_arg, 5, nullptr) != pdPASS) {
         ESP_LOGE(TAG, "Sem memória para task de decodificação");
+        esp_http_client_cleanup(state->client);
         setRunning(false);
-        heap_caps_free(state->buffer);
+        if (state->buffer) heap_caps_free(state->buffer);
         delete state;
+        delete task_arg;
         return false;
     }
 
