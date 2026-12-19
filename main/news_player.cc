@@ -193,7 +193,7 @@ struct PlaybackState {
 
 struct DecodeTaskArg {
     NewsPlayer* player;
-    PlaybackState stream;
+    PlaybackState* stream;  // ponteiro para evitar cópia de atomics
     const uint8_t* meta;
     size_t meta_len;
 };
@@ -201,7 +201,7 @@ struct DecodeTaskArg {
 // FreeRTOS tasks
 void StreamTask(void* arg) {
     auto* task_arg = static_cast<DecodeTaskArg*>(arg);
-    auto& stream = task_arg->stream;
+    auto& stream = *task_arg->stream;
     NewsPlayer* player = task_arg->player;
 
     int errors = 0, reconnects = 0;
@@ -235,7 +235,7 @@ void StreamTask(void* arg) {
 void DecodeTask(void* arg) {
     auto* task_arg = static_cast<DecodeTaskArg*>(arg);
     auto* player = task_arg->player;
-    auto& stream = task_arg->stream;
+    auto& stream = *task_arg->stream;
 
     auto codec = Board::GetInstance().GetAudioCodec();
     esp_mp3_dec_register();
@@ -460,7 +460,7 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
     // Cria task_arg e inicia tasks
     DecodeTaskArg* task_arg = new DecodeTaskArg();
     task_arg->player = this;
-    task_arg->stream = *state;
+    task_arg->stream = state;
 
     // Inicia a task de streaming HTTP
     if (xTaskCreate(StreamTask, "news_stream", 8 * 1024, task_arg, 4, nullptr) != pdPASS) {
