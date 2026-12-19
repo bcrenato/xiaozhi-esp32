@@ -2,24 +2,23 @@
 #include "news_player.h"
 
 #include "board.h"
+#include "audio_codec.h"
 
 #include <esp_crt_bundle.h>
-
 #include <esp_http_client.h>
-
 #include <esp_log.h>
 
 #include <algorithm>
-
 #include <cstring>
-
 #include <string>
+#include <vector>
 
 #include <esp_aac_dec.h>
-
 #include <esp_audio_simple_dec.h>
-
 #include <esp_mp3_dec.h>
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #define TAG "NewsPlayer"
 
@@ -205,6 +204,7 @@ struct DecodeTaskArg {
 void StreamTask(void* arg) {
     auto* task_arg = static_cast<DecodeTaskArg*>(arg);
     auto& stream = task_arg->stream;
+    NewsPlayer* player = task_arg->player;
 
     int errors = 0, reconnects = 0;
     while (stream.Active() && !stream.done) {
@@ -229,7 +229,7 @@ void StreamTask(void* arg) {
     stream.eof = true;
     while (!stream.done) vTaskDelay(pdMS_TO_TICKS(20));
     if (stream.client) esp_http_client_cleanup(stream.client);
-    player->setRunning(false);
+    if (player) player->setRunning(false);
     delete task_arg;
     vTaskDelete(nullptr);
 }
@@ -254,7 +254,7 @@ void DecodeTask(void* arg) {
     esp_audio_simple_dec_handle_t dec = nullptr;
     if (!codec || esp_audio_simple_dec_open(&cfg, &dec) != ESP_AUDIO_ERR_OK) {
         ESP_LOGE(TAG, "Falha ao abrir o decodificador");
-        player->setRunning(false);
+        if (player) player->setRunning(false);
         delete task_arg;
         vTaskDelete(nullptr);
         return;
@@ -329,12 +329,12 @@ void DecodeTask(void* arg) {
     }
 
     esp_audio_simple_dec_close(dec);
-    player->running_.store(false);
+    if (player) player->setRunning(false);
     delete task_arg;
     vTaskDelete(nullptr);
 }
 
-} // namespace <- needs semicolon!
+} // namespace
 
 NewsPlayer& NewsPlayer::GetInstance() {
     static NewsPlayer instance;
@@ -406,7 +406,7 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
         return false;
     }
 
-    running_.store(true);
+    setRunning(true);
     ++generation_;
 
     // Cria a state de playback
@@ -419,7 +419,7 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
     }
     if (!state->buffer) {
         ESP_LOGE(TAG, "Sem memória para buffer de áudio");
-        running_.store(false);
+        setRunning(false);
         delete state;
         return false;
     }
@@ -441,7 +441,7 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
     state->client = esp_http_client_init(&config);
     if (!state->client) {
         ESP_LOGE(TAG, "Falha ao inicializar cliente HTTP");
-        running_.store(false);
+        setRunning(false);
         heap_caps_free(state->buffer);
         delete state;
         return false;
@@ -451,7 +451,7 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Falha ao abrir conexão HTTP: %s", esp_err_to_name(err));
         esp_http_client_cleanup(state->client);
-        running_.store(false);
+        setRunning(false);
         heap_caps_free(state->buffer);
         delete state;
         return false;
@@ -468,7 +468,7 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
     if (xTaskCreate(StreamTask, "news_stream", 8 * 1024, task_arg, 4, nullptr) != pdPASS) {
         ESP_LOGE(TAG, "Sem memória para task de streaming");
         esp_http_client_cleanup(state->client);
-        running_.store(false);
+        setRunning(false);
         heap_caps_free(state->buffer);
         delete state;
         delete task_arg;
@@ -478,7 +478,7 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
     // Inicia a task de decodificação
     if (xTaskCreate(DecodeTask, "news_decode", 12 * 1024, task_arg, 5, nullptr) != pdPASS) {
         ESP_LOGE(TAG, "Sem memória para task de decodificação");
-        running_.store(false);
+        setRunning(false);
         heap_caps_free(state->buffer);
         delete state;
         return false;
@@ -488,6 +488,6 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
 }
 
 void NewsPlayer::Stop() {
-    running_.store(false);
+    setRunning(false);
     ++generation_;  // Força tasks a verificarem a nova geração
 }
