@@ -102,6 +102,7 @@ std::string ExtractEnclosure(const std::string& item) {
     return DecodeXml(tag.substr(url + 1, finish - url - 1));
 }
 
+__attribute__((noinline))
 bool DownloadFeed(const char* url, std::string& body) {
     esp_http_client_config_t config = {};
     config.url = url;
@@ -133,7 +134,7 @@ bool DownloadFeed(const char* url, std::string& body) {
         return false;
     }
 
-    char buffer[2048];
+    char buffer[1024];
     int received = 0;
 
     while ((received = esp_http_client_read(
