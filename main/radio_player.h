@@ -1,37 +1,35 @@
 #pragma once
 
-#include <atomic>
-#include <cstdint>
-#include <functional>
 #include <string>
+#include <atomic>
 
-class RadioPlayer {
+struct NewsEpisode {
+    std::string source;
+    std::string title;
+    std::string audio_url;
+    std::string pub_date;
+};
+
+class NewsPlayer {
 public:
-    using TrackCallback = std::function<void(const std::string& station_name, const std::string& track_title)>;
+    static NewsPlayer& GetInstance();
 
-    static RadioPlayer& GetInstance();
+    // Consulta o episódio mais recente de uma fonte RSS.
+    bool FetchLatest(NewsEpisode& episode);
 
-    bool StartByNameOrQuery(const std::string& query, TrackCallback on_track_update = nullptr);
-    bool StartUrl(const std::string& station_name, const std::string& url, TrackCallback on_track_update = nullptr);
+    // Inicia a reprodução do episódio fornecido. Se episode for nullptr,
+    // busca o mais recente do RSS.
+    // Retorna true se conseguiu buscar o episódio.
+    bool Start(const NewsEpisode* episode = nullptr);
+
+    // Para a reprodução em andamento.
     void Stop();
+
+    // Retorna verdadeiro se a reprodução está ativa.
     bool IsRunning() const { return running_.load(); }
 
 private:
-    // Cada task recebe sua própria cópia: não há disputa entre a rádio antiga e a nova
-    struct Session {
-        RadioPlayer* self;
-        uint32_t id;
-        std::string name;
-        std::string url;
-        TrackCallback on_track;
-    };
-
-    RadioPlayer() = default;
-    static void StreamTask(void* arg);
-    void RunStreamLoop(const Session& session);
-    bool Launch(const std::string& name, const std::string& url, TrackCallback on_track_update);
-    bool Active(const Session& s) const { return generation_.load() == s.id; }
-
-    std::atomic<uint32_t> generation_{0};
+    NewsPlayer() = default;
     std::atomic<bool> running_{false};
+    NewsEpisode current_episode_;
 };
