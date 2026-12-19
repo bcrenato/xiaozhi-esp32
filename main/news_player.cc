@@ -103,6 +103,15 @@ std::string ExtractEnclosure(const std::string& item) {
 }
 
 __attribute__((noinline))
+std::string CleanAudioUrl(const std::string& url) {
+    // Remover parâmetros de query string que podem causar "invalid host"
+    size_t query_pos = url.find('?');
+    if (query_pos != std::string::npos) {
+        return url.substr(0, query_pos);
+    }
+    return url;
+}
+
 bool DownloadFeed(const char* url, std::string& body) {
     esp_http_client_config_t config = {};
     config.url = url;
@@ -229,6 +238,7 @@ void StreamTask(void* arg) {
     while (!stream.done) vTaskDelay(pdMS_TO_TICKS(20));
     if (stream.client) esp_http_client_cleanup(stream.client);
     if (player) player->setRunning(false);
+    // Não deletar state aqui - o DecodeTask faz a limpeza final para evitar double-free
     delete task_arg;
     vTaskDelete(nullptr);
 }
@@ -329,6 +339,13 @@ void DecodeTask(void* arg) {
 
     esp_audio_simple_dec_close(dec);
     if (player) player->setRunning(false);
+    // Limpeza final: o DecodeTask é responsável por deletar o state
+    if (task_arg->stream) {
+        auto* state = task_arg->stream;
+        if (state->client) esp_http_client_cleanup(state->client);
+        heap_caps_free(state->buffer);
+        delete state;
+    }
     delete task_arg;
     vTaskDelete(nullptr);
 }
@@ -438,6 +455,15 @@ bool NewsPlayer::Start(const NewsEpisode* episode) {
     config.max_redirection_count = 5;
 
     state->client = esp_http_client_init(&config);
+    if (!state->client) {
+        // Tentar com URL limpa (sem query string) em caso de "invalid host"
+        std::string clean_url = CleanAudioUrl(current_episode_.audio_url);
+        if (clean_url != current_episode_.audio_url) {
+            ESP_LOGW(TAG, "Tentando URL limpa sem query string");
+            config.url = clean_url.c_str();
+            state->client = esp_http_client_init(&config);
+        }
+    }
     if (!state->client) {
         ESP_LOGE(TAG, "Falha ao inicializar cliente HTTP");
         setRunning(false);
