@@ -33,6 +33,12 @@ namespace {
 constexpr const char* kPendingNewsPlay = "@news:play";
 constexpr const char* kPendingNewsNext = "@news:next";
 
+// Texto devolvido ao assistente: ele fala a frase e o áudio começa quando ele terminar
+std::string NewsAnnouncement(const std::string& intro) {
+    return "Say out loud, in Portuguese, exactly and only this announcement: \"" + intro +
+           "\". Do not add anything else. The news audio starts by itself right after you finish speaking.";
+}
+
 bool IsNewsRequest(const std::string& s) { return s == kPendingNewsPlay || s == kPendingNewsNext; }
 
 // Rádio ou notícias tocando: a palavra de ativação e a proteção de tela seguem a mesma regra
@@ -314,7 +320,7 @@ void Application::Initialize() {
                 pending_radio_ = kPendingNewsPlay;
                 radio_wait_ticks_ = 0;
             });
-            return true;
+            return NewsAnnouncement(NewsPlayer::GetInstance().FirstIntro());
         }
     );
 
@@ -331,7 +337,7 @@ void Application::Initialize() {
                 pending_radio_ = kPendingNewsNext;
                 radio_wait_ticks_ = 0;
             });
-            return true;
+            return NewsAnnouncement(NewsPlayer::GetInstance().NextIntro());
         }
     );
 
@@ -1356,7 +1362,8 @@ void Application::HandleStateChangedEvent() {
             }
             audio_service_.EnableVoiceProcessing(false);
             // Desligada durante a rádio: o processamento dela faz o áudio travar
-            audio_service_.EnableWakeWordDetection(!MediaPlaying());
+            // Só a rádio desliga a palavra de ativação; nas notícias ela fica ligada para "Alexa, próxima / parar"
+            audio_service_.EnableWakeWordDetection(!RadioPlayer::GetInstance().IsRunning());
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
