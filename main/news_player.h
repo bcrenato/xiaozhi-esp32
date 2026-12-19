@@ -35,6 +35,10 @@ public:
     bool IsRunning() const { return running_.load(); }
     size_t SourceCount() const;
 
+    // Frase de abertura da fonte que o Play() / o Next() vão tocar (para o assistente falar antes do áudio)
+    std::string FirstIntro() const;
+    std::string NextIntro() const;
+
 private:
     // Cada task recebe sua própria cópia: não há disputa entre sessões antigas e novas
     struct Session {
