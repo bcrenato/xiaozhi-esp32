@@ -34,4 +34,9 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<uint32_t> generation_{0};
     NewsEpisode current_episode_;
+
+public:
+    // Accessor for task lifecycle control
+    bool isRunning() const { return running_.load(); }
+    void setRunning(bool running) { running_.store(running); }
 };
