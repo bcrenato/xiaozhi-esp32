@@ -50,7 +50,7 @@ struct NewsSource {
 constexpr float kNewsGain = 1.8f;
 
 const NewsSource kSources[] = {
-    {"Resumão Diário", "Notícias diárias, Resumão do G1",
+    {"Resumão Diário", "Notícias diárias, Resumão do GeUm",
      "https://www.omnycontent.com/d/playlist/651a251e-06e1-47e0-9336-ac5a00f41628/"
      "c0352a05-8e56-4596-a160-acf0015b7bf1/272b5be8-893c-493b-954e-acf0015b7d07/podcast.rss"},
     {"Boletim folha", "Boletim Folha de São Paulo", "https://www.omnycontent.com/d/playlist/2f6a79aa-d181-48a4-92e0-ac5d00c8eb1d/3d46b2bc-0503-4d56-8c8a-ac5d0168cd1f/bd27a0a8-30b2-4cc8-b2e8-ac5d0168cd32/podcast.rss"},
