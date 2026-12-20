@@ -13,6 +13,7 @@
 #include "websocket_protocol.h"
 #include "display/weather_screen.h"
 #include "display/radio_screen.h"
+#include "display/news_screen.h"
 #include "radio_player.h"
 #include "display/lcd_display.h"
 #include "news_player.h"
@@ -285,6 +286,7 @@ void Application::Initialize() {
                 WeatherScreen_Close();
                 RadioPlayer::GetInstance().Stop();
                 NewsPlayer::GetInstance().Stop();
+                NewsScreen_Close();
                 // A tela abre já; o áudio começa depois que o assistente terminar de falar
                 pending_radio_ = station;
                 radio_wait_ticks_ = 0;
@@ -350,6 +352,7 @@ void Application::Initialize() {
             Schedule([this]() {
                 if (IsNewsRequest(pending_radio_)) pending_radio_.clear();
                 NewsPlayer::GetInstance().Stop();
+                NewsScreen_Close();
             });
             return true;
         }
@@ -1591,12 +1594,11 @@ void Application::StartPendingRadio() {
     Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
 
     if (IsNewsRequest(station)) {
-        // Chamado de outra task: por enquanto só registra no log (a tela de notícias vem na próxima etapa)
-        auto on_status = [](const std::string& source, const std::string& title, const std::string& state) {
-            ESP_LOGI(TAG, "Noticias: %s | %s | %s", state.c_str(), source.c_str(), title.c_str());
-        };
-        bool news_ok = station == kPendingNewsPlay ? NewsPlayer::GetInstance().Play(on_status)
-                                                    : NewsPlayer::GetInstance().Next(on_status);
+        // Os dois callbacks rodam na task das notícias; a tela cuida do bloqueio do display
+        auto on_status = [](const NewsStatus& status) { NewsScreen_Update(status); };
+        auto on_logo = [](const NewsLogo& logo) { NewsScreen_SetLogo(logo); };
+        bool news_ok = station == kPendingNewsPlay ? NewsPlayer::GetInstance().Play(on_status, on_logo)
+                                                    : NewsPlayer::GetInstance().Next(on_status, on_logo);
         if (!news_ok) ESP_LOGE(TAG, "Falha ao iniciar as noticias");
         return;
     }
@@ -1615,6 +1617,7 @@ void Application::StopRadio() {
     pending_radio_.clear();
     RadioPlayer::GetInstance().Stop();
     NewsPlayer::GetInstance().Stop();
+    NewsScreen_Close();
     RadioScreen_Close();
 }
 
