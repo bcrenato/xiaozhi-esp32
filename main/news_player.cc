@@ -14,12 +14,24 @@
 #include <memory>
 #include <vector>
 #include <atomic>
+#include <esp_err.h>
 #include <esp_aac_dec.h>
 #include <esp_audio_simple_dec.h>
 #include <esp_heap_caps.h>
 #include <esp_mp3_dec.h>
 
 #define TAG "NewsPlayer"
+
+// Decodificador de JPEG que já existe no projeto (display/lvgl_display/jpg/jpeg_to_image.c).
+// A versão "_fit" reduz a imagem durante a decodificação; é declarada como "weak" para o código
+// continuar compilando e ligando mesmo numa versão do projeto que ainda não a tenha.
+extern "C" {
+esp_err_t jpeg_to_image(const uint8_t* src, size_t src_len, uint8_t** out, size_t* out_len, size_t* width,
+                        size_t* height, size_t* stride);
+esp_err_t jpeg_to_image_fit(const uint8_t* src, size_t src_len, size_t max_width, size_t max_height,
+                            uint8_t** out, size_t* out_len, size_t* width, size_t* height, size_t* stride)
+    __attribute__((weak));
+}
 
 namespace {
 
@@ -41,8 +53,8 @@ const NewsSource kSources[] = {
     {"Resumão Diário", "Notícias diárias, Resumão do G1",
      "https://www.omnycontent.com/d/playlist/651a251e-06e1-47e0-9336-ac5a00f41628/"
      "c0352a05-8e56-4596-a160-acf0015b7bf1/272b5be8-893c-493b-954e-acf0015b7d07/podcast.rss"},
-    {"Boletim folha", "Boletim Folha de São Paulo", "https://www.omnycontent.com/d/playlist/2f6a79aa-d181-48a4-92e0-ac5d00c8eb1d/3d46b2bc-0503-4d56-8c8a-ac5d0168cd1f/bd27a0a8-30b2-4cc8-b2e8-ac5d0168cd32/podcast.rss"},
-    {"Panorama CBN", "Panorama CBN", "https://feeds.megaphone.fm/GLOBO1083791815"},
+    // {"CBN", "Notícias CBN", "https://..."},
+    // {"Diário JB", "Diário JB", "https://..."},
 };
 constexpr size_t kSourceCount = sizeof(kSources) / sizeof(kSources[0]);
 
@@ -69,13 +81,15 @@ esp_err_t HttpEvent(esp_http_client_event_t* e) {
 
 // Abre a URL seguindo redirecionamentos (open() não faz isso sozinho).
 // range_from > 0 retoma o download a partir desse byte (exige resposta 206).
-esp_http_client_handle_t Connect(const std::string& url, size_t range_from, ConnInfo* info) {
+esp_http_client_handle_t Connect(const std::string& url, size_t range_from, ConnInfo* info,
+                                 bool small_buffers = false) {
     esp_http_client_config_t cfg = {};
     cfg.url = url.c_str();
     cfg.timeout_ms = 10000;
     // Os redirecionamentos do Omny levam a URLs longas e assinadas: buffers maiores que os do rádio
-    cfg.buffer_size = 6144;
-    cfg.buffer_size_tx = 8192;
+    // O logo usa buffers menores para não pesar na memória interna
+    cfg.buffer_size = small_buffers ? 4096 : 6144;
+    cfg.buffer_size_tx = small_buffers ? 4096 : 8192;
     cfg.crt_bundle_attach = esp_crt_bundle_attach;
     cfg.event_handler = HttpEvent;
     cfg.user_data = info;
@@ -242,6 +256,18 @@ bool ParseFirstItem(const std::string& xml, NewsEpisode& ep) {
     if (ep.audio_url.empty()) ep.audio_url = AttrValue(item, "<media:content", "url");
     return !ep.audio_url.empty();
 }
+
+// Logo do canal: <itunes:image href="..."/> ou <image><url>...</url></image>, antes do primeiro <item>
+std::string ParseChannelImage(const std::string& xml) {
+    size_t first_item = xml.find("<item");
+    std::string head = xml.substr(0, first_item);
+    std::string url = AttrValue(head, "<itunes:image", "href");
+    if (url.empty()) {
+        size_t img = head.find("<image>");
+        if (img != std::string::npos) url = TagText(head.substr(img), "url");
+    }
+    return url;
+}
 // END_PARSER
 
 bool FetchLatestEpisode(const NewsSource& src, const std::function<bool()>& active, NewsEpisode& ep) {
@@ -287,6 +313,8 @@ bool FetchLatestEpisode(const NewsSource& src, const std::function<bool()>& acti
         return false;
     }
     ep.source = src.name;
+    ep.image_url = ParseChannelImage(body);
+    ESP_LOGI(TAG, "Logo: %s", ep.image_url.empty() ? "(nenhum)" : ep.image_url.c_str());
     ESP_LOGI(TAG, "Episódio: %s (%s)", ep.title.c_str(), ep.pub_date.c_str());
     ESP_LOGI(TAG, "Áudio: %s", ep.audio_url.c_str());
     return true;
@@ -307,6 +335,141 @@ AudioFormat DetectFormat(const char* content_type, const std::string& url) {
     }
     if (ct.find("aac") != std::string::npos || ends_with(".aac")) return AudioFormat::kAac;
     return AudioFormat::kMp3;  // audio/mpeg, octet-stream e desconhecidos
+}
+
+// ---------------------------------------------------------------------------
+// Logo da fonte
+// ---------------------------------------------------------------------------
+constexpr size_t kMaxLogoBytes = 768 * 1024;  // JPEGs maiores que isto são ignorados
+constexpr size_t kLogoMaxW = 188;             // área útil do cartão da tela de notícias
+constexpr size_t kLogoMaxH = 88;
+
+std::string Lower(const char* text) {
+    std::string out = text ? text : "";
+    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return std::tolower(c); });
+    return out;
+}
+
+// A Omny entrega a mesma imagem em vários tamanhos (size=Small/Medium/Large). Tenta a média primeiro,
+// que é bem mais leve de baixar, e depois o endereço original.
+std::vector<std::string> LogoCandidates(const std::string& url) {
+    std::vector<std::string> list;
+    const std::string large = "size=Large";
+    size_t pos = url.find(large);
+    if (pos != std::string::npos) {
+        std::string medium = url;
+        medium.replace(pos, large.size(), "size=Medium");
+        list.push_back(medium);
+    }
+    list.push_back(url);
+    return list;
+}
+
+bool DownloadImage(const std::string& url, const std::function<bool()>& active, uint8_t** data, size_t* len) {
+    ConnInfo info;
+    esp_http_client_handle_t client = Connect(url, 0, &info, true);
+    if (!client) return false;
+
+    const std::string ct = Lower(info.content_type);
+    const int64_t content_length = esp_http_client_get_content_length(client);
+    uint8_t* buf = nullptr;
+    bool ok = false;
+    do {
+        if (ct.find("jpeg") == std::string::npos && ct.find("jpg") == std::string::npos) {
+            ESP_LOGW(TAG, "Logo ignorado: formato '%s' (só JPEG)", info.content_type);
+            break;
+        }
+        if (content_length > static_cast<int64_t>(kMaxLogoBytes)) {
+            ESP_LOGW(TAG, "Logo ignorado: %lld bytes é grande demais", static_cast<long long>(content_length));
+            break;
+        }
+        size_t cap = content_length > 0 ? static_cast<size_t>(content_length) : kMaxLogoBytes;
+        buf = static_cast<uint8_t*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        if (!buf) break;
+        size_t got = 0;
+        int errors = 0;
+        while (active() && got < cap) {
+            int r = esp_http_client_read(client, reinterpret_cast<char*>(buf) + got, cap - got);
+            if (r > 0) {
+                got += r;
+                errors = 0;
+                continue;
+            }
+            if (r == 0 || ++errors > 3) break;
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        ok = got > 0 && esp_http_client_is_complete_data_received(client);
+        if (ok) {
+            *data = buf;
+            *len = got;
+            buf = nullptr;
+        }
+    } while (false);
+
+    if (buf) heap_caps_free(buf);
+    esp_http_client_close(client);
+    esp_http_client_cleanup(client);
+    return ok;
+}
+
+// JPEG -> RGB565 já reduzido para caber no cartão da tela
+bool DecodeLogo(const uint8_t* jpeg, size_t jpeg_len, uint8_t** pixels, size_t* width, size_t* height,
+                size_t* stride) {
+    size_t out_len = 0;
+    esp_err_t err = ESP_FAIL;
+    if (jpeg_to_image_fit != nullptr) {
+        err = jpeg_to_image_fit(jpeg, jpeg_len, kLogoMaxW, kLogoMaxH, pixels, &out_len, width, height, stride);
+    } else if (jpeg_len <= 150 * 1024) {
+        // Sem a versão que reduz, só arrisca decodificar imagens pequenas em tamanho real
+        err = jpeg_to_image(jpeg, jpeg_len, pixels, &out_len, width, height, stride);
+    } else {
+        ESP_LOGW(TAG, "Logo ignorado: sem decodificador que reduza imagens grandes");
+    }
+    if (err != ESP_OK || !*pixels) {
+        ESP_LOGW(TAG, "Logo: falha ao decodificar o JPEG (%s)", esp_err_to_name(err));
+        return false;
+    }
+    ESP_LOGI(TAG, "Logo decodificado: %ux%u", static_cast<unsigned>(*width), static_cast<unsigned>(*height));
+    return true;
+}
+
+struct LogoCacheEntry {
+    std::string url;
+    uint8_t* pixels = nullptr;
+    size_t width = 0, height = 0, stride = 0;
+};
+
+// Baixa e decodifica o logo na primeira vez e guarda na RAM; nas próximas reproduções é instantâneo.
+// Se algo falhar, não faz nada: a tela mostra o nome da fonte no lugar do logo.
+void ShowLogo(size_t index, const std::string& url, const std::function<bool()>& active,
+              const NewsPlayer::LogoCallback& on_logo) {
+    if (url.empty() || !on_logo) return;
+    static std::vector<LogoCacheEntry> cache(kSourceCount);
+    LogoCacheEntry& entry = cache[index];
+
+    if (!entry.pixels || entry.url != url) {
+        for (const std::string& candidate : LogoCandidates(url)) {
+            if (!active()) return;
+            uint8_t* jpeg = nullptr;
+            size_t jpeg_len = 0;
+            if (!DownloadImage(candidate, active, &jpeg, &jpeg_len)) continue;
+            uint8_t* pixels = nullptr;
+            size_t w = 0, h = 0, stride = 0;
+            bool ok = DecodeLogo(jpeg, jpeg_len, &pixels, &w, &h, &stride);
+            heap_caps_free(jpeg);
+            if (!ok) continue;
+            if (entry.pixels) heap_caps_free(entry.pixels);
+            entry = {url, pixels, w, h, stride};
+            break;
+        }
+    }
+    if (!entry.pixels || !active()) return;
+    NewsLogo logo;
+    logo.pixels = entry.pixels;
+    logo.width = entry.width;
+    logo.height = entry.height;
+    logo.stride = entry.stride;
+    on_logo(logo);
 }
 
 // ---------------------------------------------------------------------------
@@ -417,7 +580,7 @@ void Play(Ring& ring) {
 
     while (ring.Active()) {
         // Junta uma reserva antes de tocar (e de novo se ela acabar)
-        if (buffering && (ring.Used() >= 48 * 1024 || ring.Used() >= ring.size / 2 || ring.eof)) {
+        if (buffering && (ring.Used() >= 96 * 1024 || ring.Used() >= ring.size / 2 || ring.eof)) {
             buffering = false;
         }
         size_t len = buffering ? 0 : ring.Read(in.data(), in.size());
@@ -510,12 +673,14 @@ std::string NewsPlayer::NextIntro() const {
     return kSources[next].intro;
 }
 
-bool NewsPlayer::Play(StatusCallback on_status) { return Launch(0, std::move(on_status)); }
+bool NewsPlayer::Play(StatusCallback on_status, LogoCallback on_logo) {
+    return Launch(0, std::move(on_status), std::move(on_logo));
+}
 
-bool NewsPlayer::Next(StatusCallback on_status) {
+bool NewsPlayer::Next(StatusCallback on_status, LogoCallback on_logo) {
     int cur = current_.load();
     size_t next = cur < 0 ? 0 : (static_cast<size_t>(cur) + 1) % kSourceCount;
-    return Launch(next, std::move(on_status));
+    return Launch(next, std::move(on_status), std::move(on_logo));
 }
 
 void NewsPlayer::Stop() {
@@ -523,10 +688,10 @@ void NewsPlayer::Stop() {
     running_ = false;
 }
 
-bool NewsPlayer::Launch(size_t index, StatusCallback on_status) {
+bool NewsPlayer::Launch(size_t index, StatusCallback on_status, LogoCallback on_logo) {
     if (kSourceCount == 0) return false;
     current_ = static_cast<int>(index);
-    auto* session = new Session{this, ++generation_, index, std::move(on_status)};
+    auto* session = new Session{this, ++generation_, index, std::move(on_status), std::move(on_logo)};
     ++alive_;
     running_ = true;
     if (xTaskCreate(SessionTask, "news_stream", 12 * 1024, session, 4, nullptr) != pdPASS) {
@@ -555,9 +720,12 @@ void NewsPlayer::SessionTask(void* arg) {
 }
 
 void NewsPlayer::RunSession(const Session& session) {
-    auto report = [&](const std::string& source, const std::string& title, const char* state) {
-        ESP_LOGI(TAG, "[%s] %s | %s", state, source.c_str(), title.c_str());
-        if (Active(session) && session.on_status) session.on_status(source, title, state);
+    NewsStatus st;
+    auto report = [&](NewsState state, const char* message) {
+        st.state = state;
+        st.message = message;
+        ESP_LOGI(TAG, "[%s] %s | %s", message, st.source.c_str(), st.title.c_str());
+        if (Active(session) && session.on_status) session.on_status(st);
     };
     auto active = [&]() { return Active(session); };
 
@@ -566,7 +734,10 @@ void NewsPlayer::RunSession(const Session& session) {
     bool found = false;
     size_t idx = session.index;
     for (size_t tried = 0; tried < kSourceCount && Active(session); ++tried) {
-        report(kSources[idx].name, "", "Buscando...");
+        st.source = kSources[idx].name;
+        st.title.clear();
+        st.pub_date.clear();
+        report(NewsState::kSearching, "Buscando...");
         if (FetchLatestEpisode(kSources[idx], active, ep)) {
             found = true;
             break;
@@ -574,18 +745,29 @@ void NewsPlayer::RunSession(const Session& session) {
         idx = (idx + 1) % kSourceCount;
     }
     if (!found) {
-        if (Active(session)) report("Notícias", "", "Falha ao buscar notícias");
+        if (Active(session)) {
+            st.source = "Notícias";
+            st.title.clear();
+            report(NewsState::kError, "Falha ao buscar notícias");
+        }
         return;
     }
     if (!Active(session)) return;
     current_ = static_cast<int>(idx);
+    st.source = ep.source;
+    st.title = ep.title;
+    st.pub_date = ep.pub_date;
 
-    // 2. Conecta ao áudio original
-    report(ep.source, ep.title, "Conectando...");
+    // 2. Mostra o episódio na tela e carrega o logo (na primeira vez baixa; depois vem do cache)
+    report(NewsState::kConnecting, "Conectando...");
+    ShowLogo(idx, ep.image_url, active, session.on_logo);
+    if (!Active(session)) return;
+
+    // 3. Conecta ao áudio original
     ConnInfo info;
     esp_http_client_handle_t client = Connect(ep.audio_url, 0, &info);
     if (!client) {
-        report(ep.source, ep.title, "Falha ao conectar");
+        report(NewsState::kError, "Falha ao conectar");
         return;
     }
     AudioFormat fmt = DetectFormat(info.content_type, ep.audio_url);
@@ -593,11 +775,11 @@ void NewsPlayer::RunSession(const Session& session) {
     if (fmt == AudioFormat::kUnsupported) {
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
-        report(ep.source, ep.title, "Formato de áudio não suportado");
+        report(NewsState::kError, "Formato de áudio não suportado");
         return;
     }
 
-    // 3. Reserva de áudio (PSRAM quando houver) e task de reprodução
+    // 4. Reserva de áudio (PSRAM quando houver) e task de reprodução
     auto ring = std::make_unique<Ring>();
     ring->size = 256 * 1024;
     ring->data = static_cast<uint8_t*>(heap_caps_malloc(ring->size, MALLOC_CAP_SPIRAM));
@@ -612,12 +794,12 @@ void NewsPlayer::RunSession(const Session& session) {
         ESP_LOGE(TAG, "Sem memória para tocar as notícias");
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
-        report(ep.source, ep.title, "Sem memória");
+        report(NewsState::kError, "Sem memória");
         return;
     }
-    report(ep.source, ep.title, "Tocando");
+    report(NewsState::kPlaying, "Tocando");
 
-    // 4. Rede -> reserva de áudio. Se a conexão cair, retoma do byte onde parou
+    // 5. Rede -> reserva de áudio. Se a conexão cair, retoma do byte onde parou
     std::vector<uint8_t> chunk(2048);
     Id3Skipper id3;
     if (fmt == AudioFormat::kAac) id3.done = true;
@@ -654,7 +836,7 @@ void NewsPlayer::RunSession(const Session& session) {
         errors = 0;
     }
 
-    // 5. Encerramento: deixa o decodificador esvaziar a reserva (ou parar, se foi cancelado)
+    // 6. Encerramento: deixa o decodificador esvaziar a reserva (ou parar, se foi cancelado)
     ring->eof = true;
     while (!ring->done) vTaskDelay(pdMS_TO_TICKS(20));
     if (client) {
@@ -662,6 +844,10 @@ void NewsPlayer::RunSession(const Session& session) {
         esp_http_client_cleanup(client);
     }
     if (Active(session)) {
-        report(ep.source, ep.title, finished ? "Fim do episódio" : "Conexão perdida");
+        if (finished) {
+            report(NewsState::kEnded, "Fim do episódio");
+        } else {
+            report(NewsState::kError, "Conexão perdida");
+        }
     }
 }
