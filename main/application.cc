@@ -29,6 +29,11 @@
 
 #define TAG "Application"
 
+#include <atomic>
+// Segundos ouvindo sem o servidor reconhecer fala, antes de voltar ao repouso
+static constexpr int kSilenceTimeoutSeconds = 10;
+static std::atomic<int> silence_seconds{0};
+
 namespace {
 // Pedidos de notícias reutilizam a fila "pending_radio_" (mesma espera pelo fim da fala do assistente)
 constexpr const char* kPendingNewsPlay = "@news:play";
@@ -427,10 +432,6 @@ void Application::Initialize() {
     display->UpdateStatusBar(true);
 }
 
-// Segundos de silencio antes de voltar ao repouso
-static constexpr int kSilenceTimeoutSeconds = 10;
-static int silence_seconds = 0;
-
 void Application::Run() {
     // Set the priority of the main task to 10
     vTaskPrioritySet(nullptr, 10);
@@ -523,9 +524,6 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_VAD_CHANGE) {
             if (GetDeviceState() == kDeviceStateListening) {
-                if (IsVoiceDetected()) {
-                    silence_seconds = 0;  // so o INICIO de voz recomeca a contagem
-                }
                 auto led = Board::GetInstance().GetLed();
                 led->OnStateChanged();
             }
@@ -555,20 +553,16 @@ void Application::Run() {
             }
             // Volta ao repouso apos um tempo ouvindo sem detectar voz
             if (GetDeviceState() == kDeviceStateListening &&
-                listening_mode_ != kListeningModeManualStop &&
-                !IsVoiceDetected()) {
+                listening_mode_ != kListeningModeManualStop) {
                 if (++silence_seconds % 5 == 0) {
-                    ESP_LOGI(TAG, "Silencio: %ds (limite %ds)", silence_seconds, kSilenceTimeoutSeconds);
+                    ESP_LOGI(TAG, "Silencio: %ds (limite %ds)", silence_seconds.load(), kSilenceTimeoutSeconds);
                 }
                 if (silence_seconds >= kSilenceTimeoutSeconds && protocol_) {
-                    ESP_LOGI(TAG, "%ds de silencio: voltando ao repouso", silence_seconds);
+                    ESP_LOGI(TAG, "%ds de silencio: voltando ao repouso", silence_seconds.load());
                     silence_seconds = 0;
                     protocol_->CloseAudioChannel();
                 }
             } else {
-                if (GetDeviceState() == kDeviceStateListening && silence_seconds >= 3) {
-                    ESP_LOGI(TAG, "Contagem de silencio zerada: voz detectada");
-                }
                 silence_seconds = 0;
             }
 
@@ -1015,7 +1009,8 @@ void Application::InitializeProtocol() {
                 if (!TextGlyphPayload::Parse(root, glyphs, bpp)) {
                     glyphs.clear();
                 }
-                ESP_LOGI(TAG, ">> %s", text->valuestring);              
+                ESP_LOGI(TAG, ">> %s", text->valuestring);
+                silence_seconds = 0;  // o usuario falou: recomeca a contagem
                 Schedule([display, message = std::string(text->valuestring),
                           glyphs = std::move(glyphs), bpp]() {
                     display->AddTextGlyphs(glyphs, bpp);
