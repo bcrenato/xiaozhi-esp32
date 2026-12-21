@@ -19,6 +19,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <esp_http_client.h>
+#include <esp_crt_bundle.h>
 #include <cJSON.h>
 
 #define TAG "Weather"
@@ -61,7 +62,7 @@ static Days s_last_days{{
 }};
 static std::string s_last_city = "NILÓPOLIS";
 static std::string s_idle_city;  // cidade fixa para a protecao de tela (se definida)
-static bool s_has_last_weather = true;
+static bool s_has_last_weather = false;  // so vira true com dados reais
 static bool s_city_loaded = false;
 
 static void EnsureCityLoaded() {
@@ -521,7 +522,8 @@ static void ShowOverlay(const Days& days, const std::string& city) {
     }
 
     CloseOverlay();
-    s_idle_saver_mode = false;
+    // Aberto em repouso = protecao de tela (fecha assim que sair do repouso)
+    s_idle_saver_mode = Application::GetInstance().GetDeviceState() == kDeviceStateIdle;
     s_showing_city = city;
 
     ESP_LOGI(TAG, "ShowOverlay: criando tela de clima para %s", city.c_str());
@@ -709,6 +711,7 @@ static std::string HttpGet(const std::string& url) {
     std::string result;
     esp_http_client_config_t config = {};
     config.url = url.c_str();
+    config.crt_bundle_attach = esp_crt_bundle_attach;  // valida o certificado HTTPS
     config.event_handler = http_event_handler;
     config.user_data = &result;
     config.timeout_ms = 10000;
@@ -826,7 +829,7 @@ static void WeatherFetchTask(void* param) {
         });
     } else {
         ESP_LOGE(TAG, "Falha ao obter clima da Open-Meteo para %s", city.c_str());
-        s_has_last_weather = false;
+        // Mantem o ultimo clima valido em cache
         // Não mostra overlay: deixa a proteção de tela sem dados
         Application::GetInstance().Schedule([]() {
             ESP_LOGW(TAG, "Nenhum dado de clima válido para exibir");
