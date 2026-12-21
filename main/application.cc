@@ -1014,19 +1014,6 @@ void Application::InitializeProtocol() {
                     display->SetChatMessage("user", message.c_str());
                 });
 
-                // --- Pedido de clima: consulta direta na Open-Meteo via firmware ---
-                std::string spoken = text->valuestring;
-                std::string lower;
-                lower.reserve(spoken.size());
-                for (unsigned char ch : spoken) lower.push_back(static_cast<char>(std::tolower(ch)));
-                bool wants_weather = (lower.find("clima") != std::string::npos) ||
-                                     (lower.find("tempo") != std::string::npos) ||
-                                     (lower.find("temperatura") != std::string::npos) ||
-                                     (lower.find("previs") != std::string::npos);
-                if (wants_weather) {
-                    WeatherScreen_ShowCached();
-                }
-                // -------------------------------------------------------------------
             }
         } else if (strcmp(type->valuestring, "llm") == 0) {
             auto emotion = cJSON_GetObjectItem(root, "emotion");
