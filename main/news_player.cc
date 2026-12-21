@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -47,8 +48,19 @@ struct NewsSource {
 };
 
 // Ganho aplicado ao áudio das notícias (podcasts costumam ser mais baixos que o rádio).
-// 1.0 = sem ganho. Se notar distorção em trechos altos, diminua (ex.: 1.5).
-constexpr float kNewsGain = 1.8f;
+// 1.0 = sem ganho. Os picos acima de kLimiterKnee são comprimidos suavemente (sem estalo de corte),
+// então dá para usar ganho alto. Se notar som "esmagado" nas vozes mais altas, diminua o ganho.
+constexpr float kNewsGain = 3.0f;
+constexpr float kLimiterKnee = 18000.0f;  // a partir daqui os picos passam a ser comprimidos (máx. 32767)
+
+inline int16_t SoftLimit(float x) {
+    float a = std::fabs(x);
+    if (a > kLimiterKnee) {
+        constexpr float room = 32767.0f - kLimiterKnee;
+        a = kLimiterKnee + room * std::tanh((a - kLimiterKnee) / room);
+    }
+    return static_cast<int16_t>(x < 0 ? -a : a);
+}
 
 const NewsSource kSources[] = {
     {"Resumão Diário", "Notícias diárias, Resumão do GeUm",
@@ -342,8 +354,8 @@ AudioFormat DetectFormat(const char* content_type, const std::string& url) {
 // Logo da fonte
 // ---------------------------------------------------------------------------
 constexpr size_t kMaxLogoBytes = 768 * 1024;  // JPEGs maiores que isto são ignorados
-constexpr size_t kLogoMaxW = 188;             // área útil do cartão da tela de notícias
-constexpr size_t kLogoMaxH = 88;
+constexpr size_t kLogoMaxW = 200;             // área útil do cartão da tela de notícias
+constexpr size_t kLogoMaxH = 100;
 
 std::string Lower(const char* text) {
     std::string out = text ? text : "";
@@ -735,7 +747,7 @@ void Play(Ring& ring) {
                 int i = static_cast<int>(pos);
                 int a = i == 0 ? prev : mono[i - 1];
                 int mixed = a + static_cast<int>((mono[i] - a) * (pos - i));
-                int16_t v = static_cast<int16_t>(std::clamp(static_cast<int>(mixed * kNewsGain), -32768, 32767));
+                int16_t v = SoftLimit(mixed * kNewsGain);
                 out.insert(out.end(), ch, v);
                 pos += step;
             }
