@@ -15,6 +15,7 @@
 #include <vector>
 #include <atomic>
 #include <esp_err.h>
+#include <esp_timer.h>
 #include <esp_aac_dec.h>
 #include <esp_audio_simple_dec.h>
 #include <esp_heap_caps.h>
@@ -365,20 +366,45 @@ std::string ReplaceParam(const std::string& url, const std::string& key, const s
     return url;
 }
 
-// Os feeds trazem o logo em tamanho enorme. Tenta primeiro versões pequenas que o próprio servidor gera:
-//  - Omny: size=Large -> Medium e Small
-//  - Megaphone/Spotify (max-w / max-h): 3000 px -> 400 px
-// e por último o endereço original.
+// Codifica para colocar uma URL dentro de outra (?url=...)
+std::string UrlEncode(const std::string& in) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string out;
+    for (unsigned char c : in) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('%');
+            out.push_back(hex[c >> 4]);
+            out.push_back(hex[c & 15]);
+        }
+    }
+    return out;
+}
+
+// Redimensionador público (wsrv.nl / images.weserv.nl): baixa a imagem e devolve um JPEG comum (baseline)
+// pequeno. Serve para logos que o decodificador do projeto não lê (JPEG progressivo) ou que são enormes.
+std::string ProxyUrl(const std::string& src) {
+    return "https://wsrv.nl/?url=" + UrlEncode(src) + "&w=200&h=200&fit=inside&output=jpg&q=85";
+}
+
+// Os feeds trazem o logo em tamanho enorme. Lista, em ordem, o que vale tentar:
+//  - Omny: as imagens vêm em JPEG progressivo (o decodificador do projeto não lê). Vai direto ao
+//    redimensionador, usando a versão pequena (size=Small) como origem.
+//  - Megaphone/Spotify (max-w / max-h): tenta 400 px direto e, se não servir, o redimensionador.
+//  - Outros: o endereço original e, se não servir, o redimensionador.
 std::vector<std::string> LogoCandidates(const std::string& url) {
     std::vector<std::string> list;
-    if (url.find("size=Large") != std::string::npos) {
-        list.push_back(ReplaceParam(url, "size", "Medium"));
-        list.push_back(ReplaceParam(url, "size", "Small"));
+    if (url.find("omnycontent.com") != std::string::npos && url.find("size=Large") != std::string::npos) {
+        list.push_back(ProxyUrl(ReplaceParam(url, "size", "Small")));
+        return list;
     }
+    std::string direct = url;
     if (url.find("max-w=") != std::string::npos || url.find("max-h=") != std::string::npos) {
-        list.push_back(ReplaceParam(ReplaceParam(url, "max-w", "400"), "max-h", "400"));
+        direct = ReplaceParam(ReplaceParam(url, "max-w", "400"), "max-h", "400");
     }
-    list.push_back(url);
+    list.push_back(direct);
+    list.push_back(ProxyUrl(direct));
     return list;
 }
 // END_LOGOURL
@@ -522,12 +548,15 @@ void ShowLogo(size_t index, const std::string& url, const std::function<bool()>&
     LogoCacheEntry& entry = cache[index];
 
     if (!entry.pixels || entry.url != url) {
+        // A etapa do logo atrasa o início do áudio: no máximo 10 s, depois segue só com o nome da fonte
+        const int64_t deadline = esp_timer_get_time() + 10 * 1000000LL;
+        auto in_time = [&]() { return active() && esp_timer_get_time() < deadline; };
         for (const std::string& candidate : LogoCandidates(url)) {
-            if (!active()) return;
+            if (!in_time()) return;
             ESP_LOGI(TAG, "Logo: tentando %.150s", candidate.c_str());
             uint8_t* jpeg = nullptr;
             size_t jpeg_len = 0;
-            if (!DownloadImage(candidate, active, &jpeg, &jpeg_len)) continue;
+            if (!DownloadImage(candidate, in_time, &jpeg, &jpeg_len)) continue;
             uint8_t* pixels = nullptr;
             size_t w = 0, h = 0, stride = 0;
             bool ok = DecodeLogo(jpeg, jpeg_len, &pixels, &w, &h, &stride);
