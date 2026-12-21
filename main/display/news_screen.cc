@@ -19,9 +19,9 @@
 namespace {
 constexpr int kScreenSize = 240;
 constexpr int kCardW = 200;
-constexpr int kCardH = 96;
-constexpr int kLogoMaxW = 188;
-constexpr int kLogoMaxH = 88;
+constexpr int kCardH = 100;
+constexpr int kLogoMaxW = 200;
+constexpr int kLogoMaxH = 100;
 constexpr int kEqH = 30;
 constexpr int kBarW = 6;
 constexpr int kBarGap = 3;
@@ -58,11 +58,8 @@ void NewsScreen::Build(lv_obj_t* parent) {
     lv_obj_remove_style_all(card_);
     lv_obj_set_size(card_, kCardW, kCardH);
     lv_obj_align(card_, LV_ALIGN_TOP_MID, 0, 34);
-    lv_obj_set_style_radius(card_, 10, 0);
-    lv_obj_set_style_bg_color(card_, lv_color_hex(0xF4F6F8), 0);
-    lv_obj_set_style_bg_opa(card_, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(card_, 2, 0);
-    lv_obj_set_style_border_color(card_, lv_color_hex(0x2B3640), 0);
+    lv_obj_set_style_bg_opa(card_, LV_OPA_TRANSP, 0);  // sem fundo: só o logo sobre o fundo escuro
+    lv_obj_set_style_border_width(card_, 0, 0);
     lv_obj_clear_flag(card_, LV_OBJ_FLAG_SCROLLABLE);
 
     card_text_ = lv_label_create(card_);
@@ -70,7 +67,7 @@ void NewsScreen::Build(lv_obj_t* parent) {
     lv_obj_set_width(card_text_, kCardW - 20);
     lv_label_set_long_mode(card_text_, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(card_text_, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(card_text_, lv_color_hex(0x14202A), 0);
+    lv_obj_set_style_text_color(card_text_, lv_color_hex(0xFFFFFF), 0);
     lv_obj_align(card_text_, LV_ALIGN_CENTER, 0, 0);
 
     // Linha: nome da fonte à esquerda, estado à direita
