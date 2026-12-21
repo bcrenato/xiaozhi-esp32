@@ -427,6 +427,10 @@ void Application::Initialize() {
     display->UpdateStatusBar(true);
 }
 
+// Segundos de silencio antes de voltar ao repouso
+static constexpr int kSilenceTimeoutSeconds = 10;
+static int silence_seconds = 0;
+
 void Application::Run() {
     // Set the priority of the main task to 10
     vTaskPrioritySet(nullptr, 10);
@@ -519,6 +523,7 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_VAD_CHANGE) {
             if (GetDeviceState() == kDeviceStateListening) {
+                silence_seconds = 0;  // houve mudanca de voz: recomeca a contagem
                 auto led = Board::GetInstance().GetLed();
                 led->OnStateChanged();
             }
@@ -546,6 +551,19 @@ void Application::Run() {
                 ++radio_wait_ticks_ >= 4) {
                 StartPendingRadio();
             }
+            // Volta ao repouso apos um tempo ouvindo sem detectar voz
+            if (GetDeviceState() == kDeviceStateListening &&
+                listening_mode_ != kListeningModeManualStop &&
+                !IsVoiceDetected() && audio_service_.IsPlaybackIdle()) {
+                if (++silence_seconds >= kSilenceTimeoutSeconds && protocol_) {
+                    ESP_LOGI(TAG, "%ds de silencio: voltando ao repouso", silence_seconds);
+                    silence_seconds = 0;
+                    protocol_->CloseAudioChannel();
+                }
+            } else {
+                silence_seconds = 0;
+            }
+
             static int idle_seconds = 0;
             clock_ticks_++;
             auto display = Board::GetInstance().GetDisplay();
