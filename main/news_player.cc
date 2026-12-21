@@ -82,7 +82,7 @@ esp_err_t HttpEvent(esp_http_client_event_t* e) {
 // Abre a URL seguindo redirecionamentos (open() não faz isso sozinho).
 // range_from > 0 retoma o download a partir desse byte (exige resposta 206).
 esp_http_client_handle_t Connect(const std::string& url, size_t range_from, ConnInfo* info,
-                                 bool small_buffers = false) {
+                                 bool small_buffers = false, const char* accept = "*/*") {
     esp_http_client_config_t cfg = {};
     cfg.url = url.c_str();
     cfg.timeout_ms = 10000;
@@ -97,7 +97,7 @@ esp_http_client_handle_t Connect(const std::string& url, size_t range_from, Conn
 
     esp_http_client_handle_t client = esp_http_client_init(&cfg);
     if (!client) return nullptr;
-    esp_http_client_set_header(client, "Accept", "*/*");
+    esp_http_client_set_header(client, "Accept", accept);
     if (range_from > 0) {
         char range[40];
         snprintf(range, sizeof(range), "bytes=%u-", static_cast<unsigned>(range_from));
@@ -350,28 +350,84 @@ std::string Lower(const char* text) {
     return out;
 }
 
-// A Omny entrega a mesma imagem em vários tamanhos (size=Small/Medium/Large). Tenta a média primeiro,
-// que é bem mais leve de baixar, e depois o endereço original.
+// BEGIN_LOGOURL
+// Troca o valor de um parâmetro da URL (?chave=valor ou &chave=valor). Devolve a URL igual se não houver.
+std::string ReplaceParam(const std::string& url, const std::string& key, const std::string& value) {
+    for (const char* sep : {"?", "&"}) {
+        std::string needle = std::string(sep) + key + "=";
+        size_t pos = url.find(needle);
+        if (pos == std::string::npos) continue;
+        size_t start = pos + needle.size();
+        size_t end = url.find('&', start);
+        if (end == std::string::npos) end = url.size();
+        return url.substr(0, start) + value + url.substr(end);
+    }
+    return url;
+}
+
+// Os feeds trazem o logo em tamanho enorme. Tenta primeiro versões pequenas que o próprio servidor gera:
+//  - Omny: size=Large -> Medium e Small
+//  - Megaphone/Spotify (max-w / max-h): 3000 px -> 400 px
+// e por último o endereço original.
 std::vector<std::string> LogoCandidates(const std::string& url) {
     std::vector<std::string> list;
-    const std::string large = "size=Large";
-    size_t pos = url.find(large);
-    if (pos != std::string::npos) {
-        std::string medium = url;
-        medium.replace(pos, large.size(), "size=Medium");
-        list.push_back(medium);
+    if (url.find("size=Large") != std::string::npos) {
+        list.push_back(ReplaceParam(url, "size", "Medium"));
+        list.push_back(ReplaceParam(url, "size", "Small"));
+    }
+    if (url.find("max-w=") != std::string::npos || url.find("max-h=") != std::string::npos) {
+        list.push_back(ReplaceParam(ReplaceParam(url, "max-w", "400"), "max-h", "400"));
     }
     list.push_back(url);
     return list;
 }
+// END_LOGOURL
+
+// BEGIN_JPEGINFO
+// Lê só o cabeçalho do JPEG: tamanho e se é do tipo comum (baseline) que o decodificador do projeto entende
+bool ParseJpegInfo(const uint8_t* d, size_t n, int* width, int* height, bool* baseline) {
+    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8) return false;
+    size_t i = 2;
+    while (i + 4 <= n) {
+        if (d[i] != 0xFF) {
+            ++i;
+            continue;
+        }
+        uint8_t m = d[i + 1];
+        if (m == 0xFF) {
+            ++i;
+            continue;
+        }
+        if (m == 0x00 || m == 0x01 || m == 0xD8 || (m >= 0xD0 && m <= 0xD7)) {
+            i += 2;
+            continue;
+        }
+        size_t len = (static_cast<size_t>(d[i + 2]) << 8) | d[i + 3];
+        if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {  // SOFn
+            if (i + 9 > n) return false;
+            *baseline = (m == 0xC0 || m == 0xC1);
+            *height = (d[i + 5] << 8) | d[i + 6];
+            *width = (d[i + 7] << 8) | d[i + 8];
+            return true;
+        }
+        if (m == 0xDA) return false;  // começou a imagem sem ter achado o tamanho
+        i += 2 + len;
+    }
+    return false;
+}
+// END_JPEGINFO
 
 bool DownloadImage(const std::string& url, const std::function<bool()>& active, uint8_t** data, size_t* len) {
     ConnInfo info;
-    esp_http_client_handle_t client = Connect(url, 0, &info, true);
-    if (!client) return false;
+    esp_http_client_handle_t client = Connect(url, 0, &info, true, "image/jpeg,image/*;q=0.8");
+    if (!client) {
+        ESP_LOGW(TAG, "Logo: não conseguiu abrir a imagem");
+        return false;
+    }
 
     const std::string ct = Lower(info.content_type);
     const int64_t content_length = esp_http_client_get_content_length(client);
+    ESP_LOGI(TAG, "Logo: Content-Type '%s', %lld bytes", info.content_type, static_cast<long long>(content_length));
     uint8_t* buf = nullptr;
     bool ok = false;
     do {
@@ -385,7 +441,10 @@ bool DownloadImage(const std::string& url, const std::function<bool()>& active, 
         }
         size_t cap = content_length > 0 ? static_cast<size_t>(content_length) : kMaxLogoBytes;
         buf = static_cast<uint8_t*>(heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-        if (!buf) break;
+        if (!buf) {
+            ESP_LOGW(TAG, "Logo ignorado: sem memória para %u bytes", static_cast<unsigned>(cap));
+            break;
+        }
         size_t got = 0;
         int errors = 0;
         while (active() && got < cap) {
@@ -399,6 +458,7 @@ bool DownloadImage(const std::string& url, const std::function<bool()>& active, 
             vTaskDelay(pdMS_TO_TICKS(100));
         }
         ok = got > 0 && esp_http_client_is_complete_data_received(client);
+        if (!ok) ESP_LOGW(TAG, "Logo: download incompleto (%u bytes)", static_cast<unsigned>(got));
         if (ok) {
             *data = buf;
             *len = got;
@@ -415,15 +475,29 @@ bool DownloadImage(const std::string& url, const std::function<bool()>& active, 
 // JPEG -> RGB565 já reduzido para caber no cartão da tela
 bool DecodeLogo(const uint8_t* jpeg, size_t jpeg_len, uint8_t** pixels, size_t* width, size_t* height,
                 size_t* stride) {
+    int w = 0, h = 0;
+    bool baseline = false;
+    if (!ParseJpegInfo(jpeg, jpeg_len, &w, &h, &baseline)) {
+        ESP_LOGW(TAG, "Logo ignorado: arquivo não é um JPEG válido");
+        return false;
+    }
+    ESP_LOGI(TAG, "Logo: JPEG %dx%d %s, %u bytes", w, h, baseline ? "baseline" : "progressivo/outro",
+             static_cast<unsigned>(jpeg_len));
+    if (!baseline) {
+        ESP_LOGW(TAG, "Logo ignorado: o decodificador do projeto só lê JPEG baseline");
+        return false;
+    }
+
     size_t out_len = 0;
     esp_err_t err = ESP_FAIL;
     if (jpeg_to_image_fit != nullptr) {
         err = jpeg_to_image_fit(jpeg, jpeg_len, kLogoMaxW, kLogoMaxH, pixels, &out_len, width, height, stride);
-    } else if (jpeg_len <= 150 * 1024) {
-        // Sem a versão que reduz, só arrisca decodificar imagens pequenas em tamanho real
+    } else if (static_cast<size_t>(w) * h <= 300000) {
+        // Sem a versão que reduz, só decodifica em tamanho real imagens pequenas (até ~550x550)
         err = jpeg_to_image(jpeg, jpeg_len, pixels, &out_len, width, height, stride);
     } else {
-        ESP_LOGW(TAG, "Logo ignorado: sem decodificador que reduza imagens grandes");
+        ESP_LOGW(TAG, "Logo ignorado: %dx%d é grande e o projeto não tem jpeg_to_image_fit", w, h);
+        return false;
     }
     if (err != ESP_OK || !*pixels) {
         ESP_LOGW(TAG, "Logo: falha ao decodificar o JPEG (%s)", esp_err_to_name(err));
@@ -450,6 +524,7 @@ void ShowLogo(size_t index, const std::string& url, const std::function<bool()>&
     if (!entry.pixels || entry.url != url) {
         for (const std::string& candidate : LogoCandidates(url)) {
             if (!active()) return;
+            ESP_LOGI(TAG, "Logo: tentando %.150s", candidate.c_str());
             uint8_t* jpeg = nullptr;
             size_t jpeg_len = 0;
             if (!DownloadImage(candidate, active, &jpeg, &jpeg_len)) continue;
