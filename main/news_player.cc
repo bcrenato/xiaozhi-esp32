@@ -63,14 +63,15 @@ inline int16_t SoftLimit(float x) {
 }
 
 const NewsSource kSources[] = {
-    {"Resumão Diário", "Notícias diárias, Resumão do G-1",
+    {"Resumão Diário", "Notícias diárias, Resumão do G1",
      "https://www.omnycontent.com/d/playlist/651a251e-06e1-47e0-9336-ac5a00f41628/"
      "c0352a05-8e56-4596-a160-acf0015b7bf1/272b5be8-893c-493b-954e-acf0015b7d07/podcast.rss"},
-    {"Boletim folha", "Boletim Folha de São Paulo", "https://www.omnycontent.com/d/playlist/2f6a79aa-d181-48a4-92e0-ac5d00c8eb1d/3d46b2bc-0503-4d56-8c8a-ac5d0168cd1f/bd27a0a8-30b2-4cc8-b2e8-ac5d0168cd32/podcast.rss"},
-    {"Panorama CBN", "Panorama CBN", "https://feeds.megaphone.fm/GLOBO1083791815"},
+    // {"CBN", "Notícias CBN", "https://..."},
+    // {"Diário JB", "Diário JB", "https://..."},
 };
 constexpr size_t kSourceCount = sizeof(kSources) / sizeof(kSources[0]);
 
+constexpr int64_t kMaxHoldUs = 20 * 1000000LL;  // espera máxima pela liberação do áudio
 constexpr size_t kMaxFeedBytes = 128 * 1024;  // o primeiro <item> vem logo após o cabeçalho do canal
 
 enum class AudioFormat { kMp3, kAac, kUnsupported };
@@ -597,6 +598,7 @@ struct Ring {
     std::atomic<size_t> head{0}, tail{0};
     std::atomic<bool> eof{false}, done{false};
     std::atomic<uint32_t>* generation = nullptr;
+    std::atomic<bool>* hold = nullptr;  // enquanto true, o decodificador espera antes de tocar
     uint32_t id = 0;
     bool aac = false;
 
@@ -694,6 +696,18 @@ void Play(Ring& ring) {
     int16_t prev = 0;
     bool buffering = true;
 
+    // Sessão preparada com antecedência: o buffer enche, mas o som só sai quando for liberado.
+    // Se a liberação nunca chegar, solta sozinho depois de um tempo.
+    const int64_t hold_start = esp_timer_get_time();
+    while (ring.hold && ring.hold->load() && ring.Active()) {
+        if (esp_timer_get_time() - hold_start > kMaxHoldUs) {
+            ESP_LOGW(TAG, "Liberação não chegou, tocando assim mesmo");
+            ring.hold->store(false);
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+
     while (ring.Active()) {
         // Junta uma reserva antes de tocar (e de novo se ela acabar)
         if (buffering && (ring.Used() >= 96 * 1024 || ring.Used() >= ring.size / 2 || ring.eof)) {
@@ -789,24 +803,26 @@ std::string NewsPlayer::NextIntro() const {
     return kSources[next].intro;
 }
 
-bool NewsPlayer::Play(StatusCallback on_status, LogoCallback on_logo) {
-    return Launch(0, std::move(on_status), std::move(on_logo));
+bool NewsPlayer::Play(StatusCallback on_status, LogoCallback on_logo, bool hold_audio) {
+    return Launch(0, std::move(on_status), std::move(on_logo), hold_audio);
 }
 
-bool NewsPlayer::Next(StatusCallback on_status, LogoCallback on_logo) {
+bool NewsPlayer::Next(StatusCallback on_status, LogoCallback on_logo, bool hold_audio) {
     int cur = current_.load();
     size_t next = cur < 0 ? 0 : (static_cast<size_t>(cur) + 1) % kSourceCount;
-    return Launch(next, std::move(on_status), std::move(on_logo));
+    return Launch(next, std::move(on_status), std::move(on_logo), hold_audio);
 }
 
 void NewsPlayer::Stop() {
     ++generation_;  // a task antiga percebe e encerra sozinha
     running_ = false;
+    hold_ = false;
 }
 
-bool NewsPlayer::Launch(size_t index, StatusCallback on_status, LogoCallback on_logo) {
+bool NewsPlayer::Launch(size_t index, StatusCallback on_status, LogoCallback on_logo, bool hold_audio) {
     if (kSourceCount == 0) return false;
     current_ = static_cast<int>(index);
+    hold_ = hold_audio;
     auto* session = new Session{this, ++generation_, index, std::move(on_status), std::move(on_logo)};
     ++alive_;
     running_ = true;
@@ -815,6 +831,7 @@ bool NewsPlayer::Launch(size_t index, StatusCallback on_status, LogoCallback on_
         --alive_;
         delete session;
         running_ = false;
+        hold_ = false;
         return false;
     }
     return true;
@@ -904,6 +921,7 @@ void NewsPlayer::RunSession(const Session& session) {
         ring->data = static_cast<uint8_t*>(heap_caps_malloc(ring->size, MALLOC_CAP_8BIT));
     }
     ring->generation = &generation_;
+    ring->hold = &hold_;
     ring->id = session.id;
     ring->aac = fmt == AudioFormat::kAac;
     if (!ring->data || xTaskCreate(PlayTask, "news_play", 12 * 1024, ring.get(), 5, nullptr) != pdPASS) {
@@ -913,7 +931,9 @@ void NewsPlayer::RunSession(const Session& session) {
         report(NewsState::kError, "Sem memória");
         return;
     }
-    report(NewsState::kPlaying, "Tocando");
+    // Sessão preparada com antecedência: o estado "Tocando" só aparece quando o áudio for liberado
+    bool announced = !hold_.load();
+    if (announced) report(NewsState::kPlaying, "Tocando");
 
     // 5. Rede -> reserva de áudio. Se a conexão cair, retoma do byte onde parou
     std::vector<uint8_t> chunk(2048);
@@ -924,6 +944,10 @@ void NewsPlayer::RunSession(const Session& session) {
     bool finished = false;
 
     while (Active(session) && !ring->done) {
+        if (!announced && !hold_.load()) {
+            report(NewsState::kPlaying, "Tocando");
+            announced = true;
+        }
         int r = client ? esp_http_client_read(client, reinterpret_cast<char*>(chunk.data()), chunk.size()) : -1;
         if (r > 0) {
             errors = 0;
@@ -951,6 +975,8 @@ void NewsPlayer::RunSession(const Session& session) {
         client = Connect(ep.audio_url, received, &info);
         errors = 0;
     }
+
+    if (!announced && Active(session)) report(NewsState::kPlaying, "Tocando");
 
     // 6. Encerramento: deixa o decodificador esvaziar a reserva (ou parar, se foi cancelado)
     ring->eof = true;
