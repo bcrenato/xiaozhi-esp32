@@ -29,6 +29,11 @@
 
 #define TAG "Application"
 
+#include <atomic>
+// Segundos ouvindo sem o servidor reconhecer fala, antes de voltar ao repouso
+static constexpr int kSilenceTimeoutSeconds = 10;
+static std::atomic<int> silence_seconds{0};
+
 namespace {
 // Pedidos de notícias reutilizam a fila "pending_radio_" (mesma espera pelo fim da fala do assistente)
 constexpr const char* kPendingNewsPlay = "@news:play";
@@ -42,6 +47,15 @@ std::string NewsAnnouncement(const std::string& intro) {
 
 // Alexa dita enquanto as notícias tocam: só um bip e já escuta (sem o cumprimento do servidor)
 bool g_news_quick_listen = false;
+
+// Carrega as notícias enquanto o assistente ainda fala a frase de abertura; o áudio só começa quando ele
+// termina de falar. Se isso causar problema (memória ou travamento), mude para false: volta a carregar
+// só depois da fala.
+constexpr bool kPreloadNewsWhileSpeaking = true;
+
+// Chamados na task das notícias; a tela cuida do bloqueio do display
+void OnNewsStatus(const NewsStatus& status) { NewsScreen_Update(status); }
+void OnNewsLogo(const NewsLogo& logo) { NewsScreen_SetLogo(logo); }
 
 bool IsNewsRequest(const std::string& s) { return s == kPendingNewsPlay || s == kPendingNewsNext; }
 
@@ -324,6 +338,7 @@ void Application::Initialize() {
                 // O áudio começa depois que o assistente terminar de falar
                 pending_radio_ = kPendingNewsPlay;
                 radio_wait_ticks_ = 0;
+                if (kPreloadNewsWhileSpeaking) NewsPlayer::GetInstance().Play(OnNewsStatus, OnNewsLogo, true);
             });
             return NewsAnnouncement(NewsPlayer::GetInstance().FirstIntro());
         }
@@ -341,6 +356,7 @@ void Application::Initialize() {
                 StopRadio();
                 pending_radio_ = kPendingNewsNext;
                 radio_wait_ticks_ = 0;
+                if (kPreloadNewsWhileSpeaking) NewsPlayer::GetInstance().Next(OnNewsStatus, OnNewsLogo, true);
             });
             return NewsAnnouncement(NewsPlayer::GetInstance().NextIntro());
         }
@@ -550,6 +566,21 @@ void Application::Run() {
                 ++radio_wait_ticks_ >= 4) {
                 StartPendingRadio();
             }
+            // Volta ao repouso apos um tempo ouvindo sem detectar voz
+            if (GetDeviceState() == kDeviceStateListening &&
+                listening_mode_ != kListeningModeManualStop) {
+                if (++silence_seconds % 5 == 0) {
+                    ESP_LOGI(TAG, "Silencio: %ds (limite %ds)", silence_seconds.load(), kSilenceTimeoutSeconds);
+                }
+                if (silence_seconds >= kSilenceTimeoutSeconds && protocol_) {
+                    ESP_LOGI(TAG, "%ds de silencio: voltando ao repouso", silence_seconds.load());
+                    silence_seconds = 0;
+                    protocol_->CloseAudioChannel();
+                }
+            } else {
+                silence_seconds = 0;
+            }
+
             static int idle_seconds = 0;
             clock_ticks_++;
             auto display = Board::GetInstance().GetDisplay();
@@ -993,26 +1024,14 @@ void Application::InitializeProtocol() {
                 if (!TextGlyphPayload::Parse(root, glyphs, bpp)) {
                     glyphs.clear();
                 }
-                ESP_LOGI(TAG, ">> %s", text->valuestring);              
+                ESP_LOGI(TAG, ">> %s", text->valuestring);
+                silence_seconds = 0;  // o usuario falou: recomeca a contagem
                 Schedule([display, message = std::string(text->valuestring),
                           glyphs = std::move(glyphs), bpp]() {
                     display->AddTextGlyphs(glyphs, bpp);
                     display->SetChatMessage("user", message.c_str());
                 });
 
-                // --- Pedido de clima: consulta direta na Open-Meteo via firmware ---
-                std::string spoken = text->valuestring;
-                std::string lower;
-                lower.reserve(spoken.size());
-                for (unsigned char ch : spoken) lower.push_back(static_cast<char>(std::tolower(ch)));
-                bool wants_weather = (lower.find("clima") != std::string::npos) ||
-                                     (lower.find("tempo") != std::string::npos) ||
-                                     (lower.find("temperatura") != std::string::npos) ||
-                                     (lower.find("previs") != std::string::npos);
-                if (wants_weather) {
-                    WeatherScreen_ShowCached();
-                }
-                // -------------------------------------------------------------------
             }
         } else if (strcmp(type->valuestring, "llm") == 0) {
             auto emotion = cJSON_GetObjectItem(root, "emotion");
@@ -1606,11 +1625,13 @@ void Application::StartPendingRadio() {
     Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
 
     if (IsNewsRequest(station)) {
-        // Os dois callbacks rodam na task das notícias; a tela cuida do bloqueio do display
-        auto on_status = [](const NewsStatus& status) { NewsScreen_Update(status); };
-        auto on_logo = [](const NewsLogo& logo) { NewsScreen_SetLogo(logo); };
-        bool news_ok = station == kPendingNewsPlay ? NewsPlayer::GetInstance().Play(on_status, on_logo)
-                                                    : NewsPlayer::GetInstance().Next(on_status, on_logo);
+        // Já foi carregado enquanto o assistente falava: só libera o áudio
+        if (NewsPlayer::GetInstance().IsHolding()) {
+            NewsPlayer::GetInstance().Release();
+            return;
+        }
+        bool news_ok = station == kPendingNewsPlay ? NewsPlayer::GetInstance().Play(OnNewsStatus, OnNewsLogo)
+                                                    : NewsPlayer::GetInstance().Next(OnNewsStatus, OnNewsLogo);
         if (!news_ok) ESP_LOGE(TAG, "Falha ao iniciar as noticias");
         return;
     }
