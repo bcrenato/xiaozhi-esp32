@@ -45,14 +45,20 @@ public:
 
     static NewsPlayer& GetInstance();
 
-    // Primeira fonte da lista, episódio mais recente
-    bool Play(StatusCallback on_status = nullptr, LogoCallback on_logo = nullptr);
+    // Primeira fonte da lista, episódio mais recente.
+    // hold_audio = true: carrega, conecta e enche o buffer, mas só começa a tocar depois de Release()
+    // (serve para preparar tudo enquanto o assistente ainda está falando).
+    bool Play(StatusCallback on_status = nullptr, LogoCallback on_logo = nullptr, bool hold_audio = false);
     // Próxima fonte (volta à primeira depois da última), episódio mais recente
-    bool Next(StatusCallback on_status = nullptr, LogoCallback on_logo = nullptr);
+    bool Next(StatusCallback on_status = nullptr, LogoCallback on_logo = nullptr, bool hold_audio = false);
+    // Libera o áudio de uma sessão iniciada com hold_audio = true
+    void Release() { hold_ = false; }
     // Interrompe a reprodução. Mantém a posição na lista para o Next()
     void Stop();
 
     bool IsRunning() const { return running_.load(); }
+    // Há uma sessão preparada esperando o Release()
+    bool IsHolding() const { return running_.load() && hold_.load(); }
     size_t SourceCount() const;
 
     // Frase de abertura da fonte que o Play() / o Next() vão tocar (para o assistente falar antes do áudio)
@@ -72,11 +78,12 @@ private:
     NewsPlayer() = default;
     static void SessionTask(void* arg);
     void RunSession(const Session& session);
-    bool Launch(size_t index, StatusCallback on_status, LogoCallback on_logo);
+    bool Launch(size_t index, StatusCallback on_status, LogoCallback on_logo, bool hold_audio);
     bool Active(const Session& s) const { return generation_.load() == s.id; }
 
     std::atomic<uint32_t> generation_{0};
     std::atomic<bool> running_{false};
+    std::atomic<bool> hold_{false};  // áudio segurado até o Release()
     std::atomic<int> alive_{0};     // tasks de sessão ainda vivas (a antiga precisa sair antes da nova)
     std::atomic<int> current_{-1};  // fonte atual; -1 = nenhuma tocada ainda
 };
