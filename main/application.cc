@@ -29,11 +29,6 @@
 
 #define TAG "Application"
 
-#include <atomic>
-// Segundos ouvindo sem o servidor reconhecer fala, antes de voltar ao repouso
-static constexpr int kSilenceTimeoutSeconds = 10;
-static std::atomic<int> silence_seconds{0};
-
 namespace {
 // Pedidos de notícias reutilizam a fila "pending_radio_" (mesma espera pelo fim da fala do assistente)
 constexpr const char* kPendingNewsPlay = "@news:play";
@@ -44,6 +39,9 @@ std::string NewsAnnouncement(const std::string& intro) {
     return "Say out loud, in Portuguese, exactly and only this announcement: \"" + intro +
            "\". Do not add anything else. The news audio starts by itself right after you finish speaking.";
 }
+
+// Alexa dita enquanto as notícias tocam: só um bip e já escuta (sem o cumprimento do servidor)
+bool g_news_quick_listen = false;
 
 bool IsNewsRequest(const std::string& s) { return s == kPendingNewsPlay || s == kPendingNewsNext; }
 
@@ -518,6 +516,7 @@ void Application::Run() {
         if (bits & MAIN_EVENT_WAKE_WORD_DETECTED) {
             HideStartupWakeWordHint();
             WeatherScreen_Close();
+            g_news_quick_listen = NewsPlayer::GetInstance().IsRunning();
             StopRadio();
             HandleWakeWordDetectedEvent();
         }
@@ -551,21 +550,6 @@ void Application::Run() {
                 ++radio_wait_ticks_ >= 4) {
                 StartPendingRadio();
             }
-            // Volta ao repouso apos um tempo ouvindo sem detectar voz
-            if (GetDeviceState() == kDeviceStateListening &&
-                listening_mode_ != kListeningModeManualStop) {
-                if (++silence_seconds % 5 == 0) {
-                    ESP_LOGI(TAG, "Silencio: %ds (limite %ds)", silence_seconds.load(), kSilenceTimeoutSeconds);
-                }
-                if (silence_seconds >= kSilenceTimeoutSeconds && protocol_) {
-                    ESP_LOGI(TAG, "%ds de silencio: voltando ao repouso", silence_seconds.load());
-                    silence_seconds = 0;
-                    protocol_->CloseAudioChannel();
-                }
-            } else {
-                silence_seconds = 0;
-            }
-
             static int idle_seconds = 0;
             clock_ticks_++;
             auto display = Board::GetInstance().GetDisplay();
@@ -1009,14 +993,26 @@ void Application::InitializeProtocol() {
                 if (!TextGlyphPayload::Parse(root, glyphs, bpp)) {
                     glyphs.clear();
                 }
-                ESP_LOGI(TAG, ">> %s", text->valuestring);
-                silence_seconds = 0;  // o usuario falou: recomeca a contagem
+                ESP_LOGI(TAG, ">> %s", text->valuestring);              
                 Schedule([display, message = std::string(text->valuestring),
                           glyphs = std::move(glyphs), bpp]() {
                     display->AddTextGlyphs(glyphs, bpp);
                     display->SetChatMessage("user", message.c_str());
                 });
 
+                // --- Pedido de clima: consulta direta na Open-Meteo via firmware ---
+                std::string spoken = text->valuestring;
+                std::string lower;
+                lower.reserve(spoken.size());
+                for (unsigned char ch : spoken) lower.push_back(static_cast<char>(std::tolower(ch)));
+                bool wants_weather = (lower.find("clima") != std::string::npos) ||
+                                     (lower.find("tempo") != std::string::npos) ||
+                                     (lower.find("temperatura") != std::string::npos) ||
+                                     (lower.find("previs") != std::string::npos);
+                if (wants_weather) {
+                    WeatherScreen_ShowCached();
+                }
+                // -------------------------------------------------------------------
             }
         } else if (strcmp(type->valuestring, "llm") == 0) {
             auto emotion = cJSON_GetObjectItem(root, "emotion");
@@ -1328,6 +1324,14 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
     }
 
     ESP_LOGI(TAG, "Wake word detected: %s", wake_word.c_str());
+    if (g_news_quick_listen) {
+        // Interrompeu as notícias: não envia a palavra ao servidor (ele responderia "Tô aqui, pode falar").
+        // Toca o bip e já fica ouvindo, como se fosse um toque no botão.
+        g_news_quick_listen = false;
+        play_popup_on_listening_ = true;
+        SetListeningMode(GetDefaultListeningMode());
+        return;
+    }
 #if CONFIG_SEND_WAKE_WORD_DATA
     // Encode and send the wake word data to the server
     while (auto packet = audio_service_.PopWakeWordPacket()) {
